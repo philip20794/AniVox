@@ -1,0 +1,2 @@
+"""AniVox local Python sidecar."""
+

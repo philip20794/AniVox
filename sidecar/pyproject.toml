@@ -1,0 +1,21 @@
+[project]
+name = "anivox-sidecar"
+version = "0.1.0"
+description = "Local audio, speaker and Piper TTS sidecar for AniVox"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "websockets>=14.1",
+  "numpy>=2.1",
+  "scipy>=1.14",
+  "soundfile>=0.12",
+  "onnxruntime>=1.20",
+  "librosa>=0.10",
+  "piper-tts>=1.2.0",
+  "sherpa-onnx>=1.10.0",
+  "pytest>=8.3"
+]
+
+[tool.pytest.ini_options]
+testpaths = ["sidecar/tests"]
+pythonpath = ["."]
+
