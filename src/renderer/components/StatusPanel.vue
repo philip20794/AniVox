@@ -3,51 +3,49 @@ import { computed } from 'vue';
 import { useAppStore } from '../stores/appStore';
 
 const store = useAppStore();
-const profile = computed(() => store.activeProfile);
-const selectedVideo = computed(() => store.videoSources.find((source) => source.id === profile.value.videoSource)?.name ?? 'nicht gewählt');
-const selectedAudio = computed(() => store.audioSources.find((source) => source.id === profile.value.audioSource)?.name ?? 'nicht gewählt');
+const liveStatusLabel = computed(() => ({
+  idle: 'Wartet',
+  generating: 'Wird erzeugt',
+  ready: 'Bereit',
+  playing: 'Spricht',
+  error: 'Fehler'
+})[store.liveTts.status]);
+
+const systemReady = computed(() => store.sidecarConnected && store.runtimeStatus.ttsReady);
 </script>
 
 <template>
-  <section class="panel">
-    <h2>Status</h2>
-    <dl class="status-list">
-      <div>
-        <dt>Status</dt>
-        <dd>{{ store.running ? (store.paused ? 'Pausiert' : 'Aktiv') : 'Pausiert' }}</dd>
-      </div>
-      <div>
-        <dt>Videoquelle</dt>
-        <dd>{{ selectedVideo }}</dd>
-      </div>
-      <div>
-        <dt>Audioquelle</dt>
-        <dd>{{ selectedAudio }}</dd>
-      </div>
-      <div>
-        <dt>OCR</dt>
-        <dd>{{ store.runtimeStatus.ocrReady ? 'bereit' : 'nicht bereit' }}</dd>
-      </div>
-      <div>
-        <dt>Audioanalyse</dt>
-        <dd>{{ store.runtimeStatus.audioReady ? 'bereit' : 'nicht bereit' }}</dd>
-      </div>
-      <div>
-        <dt>TTS</dt>
-        <dd>{{ store.runtimeStatus.ttsReady ? 'bereit' : 'nicht bereit' }}</dd>
-      </div>
-      <div>
-        <dt>Aktueller Sprecher</dt>
-        <dd>{{ store.currentSpeaker }}</dd>
-      </div>
-      <div>
-        <dt>Aktuelle Stimme</dt>
-        <dd>{{ store.currentVoice }}</dd>
-      </div>
+  <section class="panel playback-card">
+    <header class="panel-heading">
+      <div><p class="eyebrow">Sprachausgabe</p><h2>Aktuelle Stimme</h2></div>
+      <span class="state-pill" :class="{ ready: store.liveTts.status === 'playing' || store.liveTts.status === 'ready' }">
+        {{ liveStatusLabel }}
+      </span>
+    </header>
+
+    <div class="spoken-text" :data-state="store.liveTts.status">
+      <p>{{ store.liveTts.text || 'Sobald ein Dialog beginnt, erscheint hier die vorgelesene Zeile.' }}</p>
+    </div>
+
+    <dl class="playback-facts">
+      <div><dt>Charakter</dt><dd>{{ store.liveTts.speakerName || '–' }}</dd></div>
+      <div><dt>Stimme</dt><dd>{{ store.liveTts.voiceId ?? '–' }}</dd></div>
+      <div><dt>Modell</dt><dd>{{ store.liveTts.model ?? '–' }}</dd></div>
     </dl>
-    <p v-if="store.lastError || store.runtimeStatus.lastError" class="error">
-      {{ store.lastError ?? store.runtimeStatus.lastError }}
+
+    <div class="compact-health" :class="{ ready: systemReady }">
+      <span class="status-dot" :class="{ online: systemReady }"></span>
+      <span>{{ systemReady ? 'Sprachausgabe bereit' : 'Sprachausgabe noch nicht bereit' }}</span>
+    </div>
+    <p v-if="store.liveTts.error || store.lastError || store.runtimeStatus.lastError" class="error">
+      {{ store.liveTts.error ?? store.lastError ?? store.runtimeStatus.lastError }}
     </p>
+    <div v-if="store.episodePreparation.quotaConfirmationRequired" class="quota-warning">
+      <p class="error">{{ store.episodePreparation.message }}</p>
+      <div class="button-row">
+        <button type="button" @click="store.cancelLowQuotaAnalysis">Abbrechen</button>
+        <button type="button" class="primary" @click="store.confirmLowQuotaAnalysis">Trotzdem analysieren</button>
+      </div>
+    </div>
   </section>
 </template>
-

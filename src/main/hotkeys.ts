@@ -18,8 +18,13 @@ export function registerHotkeys(settings: AppSettings, targetWindow: BrowserWind
     }
 
     globalShortcut.register(accelerator, () => {
+      if (
+        (typeof targetWindow.isDestroyed === 'function' && targetWindow.isDestroyed()) ||
+        (typeof targetWindow.webContents.isDestroyed === 'function' && targetWindow.webContents.isDestroyed())
+      ) {
+        return;
+      }
       targetWindow.webContents.send(channel);
     });
   }
 }
-

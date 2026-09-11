@@ -54,26 +54,30 @@ interface RawProcessInfo {
 
 export async function listAudioSources(): Promise<AudioSource[]> {
   const processSources = await listLikelyAudioProcesses();
-  const processLoopbackAvailable = process.platform === 'win32';
+  const windowsLoopbackAvailable = process.platform === 'win32';
+  const sources: AudioSource[] = [
+    {
+      id: 'system-loopback',
+      name: 'System Loopback',
+      type: 'system-loopback',
+      fallback: false,
+      available: windowsLoopbackAvailable,
+      reason: windowsLoopbackAvailable ? undefined : 'System Loopback ist nur unter Windows verfuegbar.'
+    }
+  ];
 
-  const sources: AudioSource[] = processSources.map((processInfo) => ({
-    id: `process:${processInfo.id}`,
-    name: `${processInfo.processName}.exe PID ${processInfo.id}${processInfo.mainWindowTitle ? ` - ${processInfo.mainWindowTitle}` : ''}`,
-    type: 'process-loopback',
-    executable: processInfo.path ?? `${processInfo.processName}.exe`,
-    pid: processInfo.id,
-    fallback: false,
-    available: processLoopbackAvailable,
-    reason: processLoopbackAvailable ? undefined : 'Process-Loopback ist nur unter Windows verfügbar.'
-  }));
-
-  sources.push({
-    id: 'system-loopback',
-    name: 'Systemaudio (Fallback, kann eigene TTS-Ausgabe enthalten)',
-    type: 'system-loopback',
-    fallback: true,
-    available: true
-  });
+  sources.push(
+    ...processSources.map((processInfo) => ({
+      id: `process:${processInfo.id}`,
+      name: `Experimentell: ${processInfo.processName}.exe PID ${processInfo.id}${processInfo.mainWindowTitle ? ` - ${processInfo.mainWindowTitle}` : ''}`,
+      type: 'process-loopback' as const,
+      executable: processInfo.path ?? `${processInfo.processName}.exe`,
+      pid: processInfo.id,
+      fallback: false,
+      available: windowsLoopbackAvailable,
+      reason: windowsLoopbackAvailable ? undefined : 'Process-Loopback ist nur unter Windows verfuegbar.'
+    }))
+  );
 
   return sources;
 }

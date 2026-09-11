@@ -17,6 +17,37 @@ export interface DetectedSubtitle extends OcrResult {
   totalLatencyMs?: number | undefined;
 }
 
+export type SubtitleSourceMode = 'auto' | 'crunchyroll' | 'ocr';
+
+export interface SubtitleStyleFilterSettings {
+  spokenStylePatterns: string[];
+  ignoredStylePatterns: string[];
+}
+
+export interface SubtitleSourceSettings {
+  mode: SubtitleSourceMode;
+  crunchyrollStyleFilter: SubtitleStyleFilterSettings;
+}
+
+export interface SubtitleCue {
+  startMs: number;
+  endMs: number;
+  style: string;
+  name?: string | undefined;
+  text: string;
+}
+
+export interface SubtitleCueDebugRow {
+  key: string;
+  startMs: number;
+  endMs: number;
+  style: string;
+  originalText: string;
+  cleanedText: string;
+  spoken: boolean;
+  reason: string;
+}
+
 export interface SpeechSegment {
   id: string;
   startMs: number;

@@ -25,6 +25,8 @@ export class AudioCaptureManager {
       this.status = {
         running: false,
         sourceId: request.source.id,
+        sourceName: request.source.name,
+        sourceType: request.source.type,
         error: 'WASAPI-Loopback ist nur unter Windows 10/11 x64 verfügbar.'
       };
       this.emit();
@@ -50,15 +52,23 @@ export class AudioCaptureManager {
 
       this.status = {
         running: true,
-        sourceId: request.source.id
+        sourceId: request.source.id,
+        sourceName: request.source.name,
+        sourceType: request.source.type
       };
     } catch (error) {
       this.status = {
         running: false,
         sourceId: request.source.id,
+        sourceName: request.source.name,
+        sourceType: request.source.type,
         error: error instanceof Error ? error.message : String(error)
       };
-      this.capture?.stop();
+      try {
+        this.capture?.stop();
+      } catch {
+        // Der urspruengliche Startfehler ist fuer die Diagnose relevanter.
+      }
       this.socket?.close();
       this.capture = undefined;
       this.socket = undefined;
@@ -69,11 +79,16 @@ export class AudioCaptureManager {
   }
 
   stop(): ProcessAudioCaptureStatus {
-    this.capture?.stop();
+    let stopError: string | undefined;
+    try {
+      this.capture?.stop();
+    } catch (error) {
+      stopError = error instanceof Error ? error.message : String(error);
+    }
     this.socket?.close();
     this.capture = undefined;
     this.socket = undefined;
-    this.status = { running: false };
+    this.status = stopError ? { running: false, error: `Audio-Capture konnte nicht sauber beendet werden: ${stopError}` } : { running: false };
     this.emit();
     return this.getStatus();
   }
@@ -99,6 +114,8 @@ export class AudioCaptureManager {
           this.status = {
             running: false,
             sourceId: this.status.sourceId,
+            sourceName: this.status.sourceName,
+            sourceType: this.status.sourceType,
             error: 'Audio-Capture-Verbindung zum Sidecar wurde geschlossen.'
           };
           this.emit();
@@ -133,6 +150,14 @@ export class AudioCaptureManager {
   }
 
   private emit(): void {
-    this.getMainWindow()?.webContents.send('audio-capture:status', this.getStatus());
+    const window = this.getMainWindow();
+    if (
+      !window ||
+      (typeof window.isDestroyed === 'function' && window.isDestroyed()) ||
+      (typeof window.webContents.isDestroyed === 'function' && window.webContents.isDestroyed())
+    ) {
+      return;
+    }
+    window.webContents.send('audio-capture:status', this.getStatus());
   }
 }

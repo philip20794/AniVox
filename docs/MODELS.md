@@ -20,6 +20,24 @@ Installierbare deutsche Stimmen:
 
 Für diese Hugging-Face-Dateien wurde im sichtbaren Katalog keine separate Prüfsummendatei gefunden. AniVox lädt direkt von den Repository-Resolve-URLs.
 
+## Qwen3-TTS (optional, lokal)
+
+Die Episodenvorbereitung verwendet `Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign`, um pro neuem Charakter einmalig eine neutrale deutsche Referenz zu erzeugen. Für alle Dialogzeilen wird anschließend `Qwen/Qwen3-TTS-12Hz-1.7B-Base` mit einem wiederverwendeten Voice-Clone-Prompt verwendet. Qwen ist ausschließlich der HQ-Vorladepfad.
+
+## Supertonic 3 (lokaler Echtzeit-Fallback)
+
+Supertonic 3 läuft lokal über ONNX Runtime, unterstützt Deutsch und wird einmal pro Sidecar-Prozess geladen. Die zehn festen Styles `F1`–`F5` und `M1`–`M5` werden anhand des analysierten Geschlechts, Alters, Pitchs und weiterer Stimmattribute deterministisch Charakteren zugeordnet. Fehlt beim Cue-Start fertiges Qwen-HQ-Audio, wird Supertonic ohne Warten auf die Qwen-Queue verwendet. Nur wenn Supertonic nicht verfügbar ist oder fehlschlägt, folgt Piper.
+
+Installation für die Entwicklung:
+
+```powershell
+.\sidecar\.venv\Scripts\python.exe -m pip install -r sidecar\requirements-qwen.txt
+```
+
+Ein installierter AniVox-Build kann eine separate Qwen-fähige Python-Umgebung verwenden, wenn `ANIVOX_QWEN_PYTHON` auf deren `python.exe` zeigt. Ohne diese optionale Laufzeit verwendet der kompakte, mitgelieferte Sidecar weiterhin Piper.
+
+Auf einer GTX 1050 Ti mit 4 GB VRAM ist VoiceDesign voraussichtlich nicht vollständig auf der GPU ausführbar; dafür `CPU` und `float32` wählen oder Qwen deaktivieren. Ein Lade-/VRAM-Fehler beendet AniVox nicht, sondern aktiviert den Piper-Fallback. Referenzen liegen unter `data/series/<series-id>/characters/<character-id>/`, fertige WAVs unter `data/tts-cache/`.
+
 ## VAD
 
 Quelle: `snakers4/silero-vad`  
@@ -27,7 +45,7 @@ Lizenz: MIT
 Datei: `src/silero_vad/data/silero_vad.onnx`  
 Lokaler Zielordner: `data/models/vad/`
 
-Der Sidecar lädt dieses Modell mit `sherpa_onnx.VadModel`. Wenn das Modell fehlt oder nicht geladen werden kann, läuft ein einfacher Energie-VAD als defensiver Fallback. Dieser Fallback ist weniger robust bei Musik und Soundeffekten.
+Der Sidecar lädt dieses Modell mit `sherpa_onnx.VadModel`. Ohne erfolgreich geladenes VAD-, Speaker- und VoiceClass-Modell verarbeitet AniVox zwar den Audio-Ringbuffer und zeigt Metriken an, erzeugt aber keine Sprecher-Cluster für die TTS-Zuordnung.
 
 ## Speaker Embeddings
 
@@ -56,4 +74,3 @@ Inputformat laut Model Card:
 ```
 
 Die App nennt diese akustische Klassifikation intern und in der UI `VoiceClass`. Sie ist keine Aussage über Identität oder tatsächliches Geschlecht einer Person. Anime-Stimmen, Kinderstimmen, stark verfremdete Stimmen, Musik und Effekte können Fehlklassifikationen verursachen. Manuelle Benutzerzuordnung hat immer Vorrang.
-

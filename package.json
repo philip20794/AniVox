@@ -8,9 +8,9 @@
   "type": "commonjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build:main": "tsc -p tsconfig.main.json",
+    "build:main": "tsc --build tsconfig.main.json --force",
     "build:renderer": "vite build",
-    "build:sidecar": ".\\sidecar\\.venv\\Scripts\\pyinstaller.exe --clean --onefile --name anivox-sidecar --distpath sidecar\\dist --workpath sidecar\\build --collect-data piper --hidden-import scipy.signal._signaltools --hidden-import scipy.special.cython_special sidecar\\entrypoint.py",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint \"src/**/*.{ts,vue}\" \"tests/**/*.ts\"",
     "test:node": "vitest run",
@@ -21,8 +21,12 @@
   },
   "build": {
     "appId": "local.anivox.app",
-    "productName": "AnimeVoice",
+    "productName": "AniVox",
     "asar": true,
+    "asarUnpack": [
+      "sidecar/**/*.py",
+      "sidecar/requirements*.txt"
+    ],
     "files": [
       "dist/**/*",
       "node_modules/**/*",
@@ -31,7 +35,7 @@
       "!sidecar/.venv/**/*",
       "!sidecar/tests/**/*",
       "!sidecar/build/**/*",
-      "!sidecar/dist/smoke.*",
+      "!sidecar/dist/**/*",
       "docs/**/*"
     ],
     "extraResources": [
@@ -59,18 +63,20 @@
           ]
         }
       ],
-      "artifactName": "AnimeVoice-Setup-x64.${ext}"
+      "artifactName": "AniVox-Setup-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowElevation": true,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "AniVox"
     }
   },
   "dependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
     "loopback-capture": "^2.0.0",
+    "openai": "^7.10.0",
     "pinia": "^2.3.1",
     "tesseract.js": "^6.0.0",
     "vue": "^3.5.13",
@@ -78,6 +84,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
+    "@tesseract.js-data/deu": "^1.0.0",
     "@types/node": "^22.10.7",
     "@types/ws": "^8.18.1",
     "@vue/eslint-config-typescript": "^14.3.0",

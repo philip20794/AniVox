@@ -8,6 +8,9 @@ const models = computed(() => store.modelStatus);
 const platform = window.anivox.platform;
 const versions = window.anivox.versions;
 const firstVoice = computed(() => store.settings.voices[0]);
+const selectedAudio = computed(
+  () => store.audioSources.find((source) => source.id === (profile.value.audioSource ?? 'system-loopback'))?.name ?? 'System Loopback'
+);
 
 function completeSetup(): void {
   store.settings.setup.completed = true;
@@ -43,17 +46,19 @@ function completeSetup(): void {
       <article>
         <span>3</span>
         <strong>Anime-Fenster</strong>
-        <p>{{ store.videoSources.find((source) => source.id === profile.videoSource)?.name ?? 'Quelle auswählen' }}</p>
+        <p v-if="store.effectiveSubtitleSource === 'crunchyroll'">Im Crunchyroll-/ASS-Modus nicht erforderlich.</p>
+        <p v-else>{{ store.videoSources.find((source) => source.id === profile.videoSource)?.name ?? 'Quelle auswählen' }}</p>
       </article>
       <article>
         <span>4</span>
         <strong>Untertitelbereich</strong>
-        <button type="button" @click="store.editRegion">Bereich markieren</button>
+        <p v-if="store.effectiveSubtitleSource === 'crunchyroll'">Im Crunchyroll-/ASS-Modus nicht erforderlich.</p>
+        <button v-else type="button" @click="store.editRegion">Bereich markieren</button>
       </article>
       <article>
         <span>5</span>
         <strong>Audioquelle</strong>
-        <p>{{ store.audioSources.find((source) => source.id === profile.audioSource)?.name ?? 'Audioquelle auswählen' }}</p>
+        <p>{{ selectedAudio }}</p>
       </article>
       <article>
         <span>6</span>

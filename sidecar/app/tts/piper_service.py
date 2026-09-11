@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import io
 import time
+import unicodedata
 import wave
 from pathlib import Path
+from threading import Lock
 
 from sidecar.app.audio.format import wav_to_base64
 from sidecar.app.models.model_manager import ModelManager
@@ -14,13 +16,18 @@ class PiperTtsService:
     def __init__(self, model_manager: ModelManager) -> None:
         self.model_manager = model_manager
         self._voices: dict[str, object] = {}
+        self._synthesis_lock = Lock()
 
     def synthesize(self, text: str, voice_id: str, speed: float) -> dict[str, object]:
+        with self._synthesis_lock:
+            return self._synthesize_locked(text, voice_id, speed)
+
+    def _synthesize_locked(self, text: str, voice_id: str, speed: float) -> dict[str, object]:
         started = time.perf_counter()
         voice = self._load_voice(voice_id)
         length_scale = max(0.55, min(1.4, 1.0 / max(0.8, min(1.6, speed))))
         wav_io = io.BytesIO()
-        chunks = list(voice.synthesize(text, SynthesisConfig(length_scale=length_scale)))
+        chunks = list(voice.synthesize(sanitize_piper_text(text), SynthesisConfig(length_scale=length_scale)))
         if not chunks:
             raise RuntimeError("Piper hat keine Audiodaten erzeugt.")
 
@@ -66,3 +73,9 @@ def wav_duration(wav_bytes: bytes) -> tuple[int, int]:
         frames = wav_file.getnframes()
         sample_rate = wav_file.getframerate()
     return int(frames * 1000 / sample_rate), sample_rate
+
+
+def sanitize_piper_text(text: str) -> str:
+    """Keep composed German characters but remove unsupported combining marks."""
+    normalized = unicodedata.normalize("NFC", text)
+    return "".join(char for char in normalized if unicodedata.category(char) != "Mn")

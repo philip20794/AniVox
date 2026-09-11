@@ -4,6 +4,10 @@ import type { OcrResult } from '@shared/models/subtitle';
 import type { SubtitleTextNormalizer } from '@shared/utils/SubtitleTextNormalizer';
 import { imageDataToDataUrl, preprocessImage } from './imagePreprocessing';
 
+function tesseractAssetUrl(assetPath: string): string {
+  return new URL(`./tesseract/${assetPath}`, window.location.href).href;
+}
+
 export class OcrEngine {
   private worker: Worker | undefined;
   private initializing: Promise<Worker> | undefined;
@@ -41,6 +45,11 @@ export class OcrEngine {
     }
 
     this.initializing ??= createWorker('deu', undefined, {
+      workerPath: tesseractAssetUrl('worker.min.js'),
+      corePath: tesseractAssetUrl('core'),
+      langPath: tesseractAssetUrl('lang'),
+      cachePath: 'anivox-tessdata-v1',
+      gzip: true,
       logger: () => undefined
     }).then(async (worker) => {
       await worker.setParameters({

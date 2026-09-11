@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "AniVox Crunchyroll Bridge",
+  "description": "Erkennt Crunchyroll-ASS-Untertitel und synchronisiert die lokale AniVox-App mit dem HTML5-Player.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "102",
+  "content_scripts": [
+    {
+      "matches": ["https://*.crunchyroll.com/*"],
+      "js": ["subtitle-selection.js", "content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "host_permissions": ["https://*.crunchyroll.com/*"]
+}

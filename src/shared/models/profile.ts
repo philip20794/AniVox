@@ -1,4 +1,7 @@
 import type { SpeechQueueMode, TtsVoice, VoiceClass } from './voice';
+import type { SubtitleSourceSettings } from './subtitle';
+import type { OpenAiReasoningEffort, QwenSettings } from './episodePreparation';
+import { defaultSubtitleStyleFilterSettings } from '../subtitles/styleFilter';
 
 export interface CaptureRegion {
   displayId: string;
@@ -81,6 +84,9 @@ export interface SpeakerSettings extends SpeakerTimingSettings {
   clusteringThreshold: number;
   minimumSegmentMs: number;
   voiceClassDecisionThreshold: number;
+  cueSpeakerWindowBeforeMs: number;
+  cueSpeakerWindowAfterMs: number;
+  cueSpeakerWindowMinimumMs: number;
 }
 
 export interface SpeakerCluster {
@@ -99,9 +105,12 @@ export interface SpeakerCluster {
 export interface AnimeProfile {
   id: string;
   name: string;
+  seriesId?: string | undefined;
+  seriesName?: string | undefined;
   captureRegion: CaptureRegion;
   videoSource?: string | undefined;
   audioSource?: string | undefined;
+  subtitleSource: SubtitleSourceSettings;
   speakers: SpeakerCluster[];
   ocrSettings: OcrSettings;
   ttsSettings: TtsSettings;
@@ -114,10 +123,18 @@ export interface SetupState {
   currentStep: number;
 }
 
+export interface AudioDuckingSettings {
+  enabled: boolean;
+  /** Percentage of each other application's original session volume while AniVox speaks. */
+  volumePercent: number;
+}
+
 export interface AppSettings {
   activeProfileId: string;
   profiles: AnimeProfile[];
   voices: TtsVoice[];
+  /** Global playback offset in milliseconds; negative values start TTS early. */
+  ttsTimingOffsetMs: number;
   overlay: {
     visible: boolean;
     editMode: boolean;
@@ -130,6 +147,15 @@ export interface AppSettings {
     stopTts: string;
   };
   setup: SetupState;
+  audioDucking: AudioDuckingSettings;
+  episodePreparation: {
+    enabled: boolean;
+    openAiModel: string;
+    openAiReasoning: OpenAiReasoningEffort;
+    dailyTokenLimit: number;
+    openAiSafetyReserve: number;
+    qwen: QwenSettings;
+  };
   dataDir?: string | undefined;
 }
 
@@ -144,6 +170,18 @@ export const defaultOcrSettings: OcrSettings = {
   debugImage: false
 };
 
+export const defaultAudioDuckingSettings: AudioDuckingSettings = {
+  enabled: false,
+  volumePercent: 30
+};
+
+export function normalizeAudioDuckingVolumePercent(value: unknown): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : defaultAudioDuckingSettings.volumePercent;
+  return Math.min(100, Math.max(0, Math.round(numeric)));
+}
+
 export const defaultTtsSettings: TtsSettings = {
   speed: 1.15,
   autoSpeed: true,
@@ -153,13 +191,33 @@ export const defaultTtsSettings: TtsSettings = {
   femaleVoicePool: ['de_DE-ramona-low', 'de_DE-kerstin-low', 'de_DE-eva_k-x_low']
 };
 
+export const TTS_TIMING_OFFSET_MIN_MS = -500;
+export const TTS_TIMING_OFFSET_MAX_MS = 500;
+export const DEFAULT_TTS_TIMING_OFFSET_MS = -150;
+
+export function normalizeTtsTimingOffsetMs(value: unknown): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : DEFAULT_TTS_TIMING_OFFSET_MS;
+  return Math.min(TTS_TIMING_OFFSET_MAX_MS, Math.max(TTS_TIMING_OFFSET_MIN_MS, Math.round(numeric)));
+}
+
 export const defaultSpeakerSettings: SpeakerSettings = {
   clusteringThreshold: 0.74,
   minimumSegmentMs: 500,
   voiceClassDecisionThreshold: 0.7,
   speakerLookbackMs: 1500,
   speakerLookaheadMs: 300,
-  maxSpeakerWaitMs: 300
+  maxSpeakerWaitMs: 300,
+  cueSpeakerWindowBeforeMs: 700,
+  cueSpeakerWindowAfterMs: 500,
+  cueSpeakerWindowMinimumMs: 300
+};
+
+export const defaultSubtitleSourceSettings: SubtitleSourceSettings = {
+  mode: 'auto',
+  crunchyrollStyleFilter: {
+    spokenStylePatterns: [...defaultSubtitleStyleFilterSettings.spokenStylePatterns],
+    ignoredStylePatterns: [...defaultSubtitleStyleFilterSettings.ignoredStylePatterns]
+  }
 };
 
 export function createDefaultProfile(): AnimeProfile {
@@ -174,7 +232,15 @@ export function createDefaultProfile(): AnimeProfile {
       width: 960,
       height: 220
     },
+    audioSource: 'system-loopback',
     speakers: [],
+    subtitleSource: {
+      mode: defaultSubtitleSourceSettings.mode,
+      crunchyrollStyleFilter: {
+        spokenStylePatterns: [...defaultSubtitleSourceSettings.crunchyrollStyleFilter.spokenStylePatterns],
+        ignoredStylePatterns: [...defaultSubtitleSourceSettings.crunchyrollStyleFilter.ignoredStylePatterns]
+      }
+    },
     ocrSettings: { ...defaultOcrSettings },
     ttsSettings: { ...defaultTtsSettings },
     speakerSettings: { ...defaultSpeakerSettings },
@@ -188,6 +254,7 @@ export function createDefaultSettings(): AppSettings {
     activeProfileId: profile.id,
     profiles: [profile],
     voices: [],
+    ttsTimingOffsetMs: DEFAULT_TTS_TIMING_OFFSET_MS,
     overlay: {
       visible: true,
       editMode: false,
@@ -202,6 +269,23 @@ export function createDefaultSettings(): AppSettings {
     setup: {
       completed: false,
       currentStep: 1
+    },
+    audioDucking: { ...defaultAudioDuckingSettings },
+    episodePreparation: {
+      enabled: false,
+      openAiModel: 'gpt-5.6-luna',
+      openAiReasoning: 'medium',
+      dailyTokenLimit: 2_500_000,
+      openAiSafetyReserve: 100_000,
+      qwen: {
+        enabled: true,
+        voiceDesignModel: 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign',
+        voiceCloneModel: 'Qwen/Qwen3-TTS-12Hz-1.7B-Base',
+        modelRevision: null,
+        device: 'auto',
+        dtype: 'auto',
+        cpuOffload: false
+      }
     }
   };
 }

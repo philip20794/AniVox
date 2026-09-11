@@ -4,6 +4,10 @@ import type { ElectronApi, IpcEventChannel, IpcEventMap, IpcInvokeChannel, IpcIn
 const validInvokeChannels = new Set<IpcInvokeChannel>([
   'settings:load',
   'settings:save',
+  'anime-profile:ensure',
+  'anime-profile:reconcile',
+  'anime-profile:delete',
+  'anime-profile:select',
   'sources:list-video',
   'sources:list-audio',
   'display:list',
@@ -15,8 +19,33 @@ const validInvokeChannels = new Set<IpcInvokeChannel>([
   'overlay:update-region',
   'sidecar:ensure',
   'sidecar:stop',
+  'qwen:install',
   'audio-capture:start',
-  'audio-capture:stop'
+  'audio-capture:stop',
+  'browser-bridge:get-snapshot',
+  'episode:analyze',
+  'episode:cancel-analysis',
+  'episode:get-token-usage',
+  'episode:read-audio',
+  'episode:update-character',
+  'episode:get-characters',
+  'episode:update-line-speaker',
+  'episode:load-audio-manifest',
+  'episode:save-audio-manifest',
+  'episode:update-audio-manifest-line',
+  'episode:clear-audio-engine',
+  'episode:delete-audio',
+  'episode:delete-data',
+  'episode-queue:list',
+  'episode-queue:recover',
+  'episode-queue:enqueue',
+  'episode-queue:claim-next',
+  'episode-queue:claim-pipeline',
+  'episode-queue:update-pipeline',
+  'episode-queue:reset-pipelines',
+  'episode-queue:get',
+  'episode-queue:update',
+  'episode-queue:delete'
 ]);
 
 const validEventChannels = new Set<IpcEventChannel>([
@@ -26,7 +55,12 @@ const validEventChannels = new Set<IpcEventChannel>([
   'hotkey:toggle-frame',
   'hotkey:edit-region',
   'hotkey:stop-tts',
-  'audio-capture:status'
+  'audio-capture:status',
+  'browser-bridge:status',
+  'browser-bridge:route',
+  'browser-bridge:subtitles',
+  'browser-bridge:player-state',
+  'episode:analysis-progress'
 ]);
 
 const api: ElectronApi = {

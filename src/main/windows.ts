@@ -6,8 +6,8 @@ import type { OverlayState } from '../shared/ipc/channels';
 type OverlayPreferences = Pick<OverlayState, 'visible' | 'editMode' | 'keepFrameVisible'>;
 
 export class WindowManager {
-  private mainWindow?: BrowserWindow;
-  private overlayWindow?: BrowserWindow;
+  private mainWindow: BrowserWindow | undefined;
+  private overlayWindow: BrowserWindow | undefined;
   private overlayState: OverlayState;
 
   constructor(initialRegion: CaptureRegion, initialOverlay?: Partial<OverlayPreferences>) {
@@ -21,7 +21,7 @@ export class WindowManager {
 
   createMainWindow(): BrowserWindow {
     const preloadPath = this.resolvePreloadPath();
-    this.mainWindow = new BrowserWindow({
+    const mainWindow = new BrowserWindow({
       width: 1280,
       height: 860,
       minWidth: 1040,
@@ -36,14 +36,20 @@ export class WindowManager {
       }
     });
 
-    void this.loadRenderer(this.mainWindow, 'main');
-    return this.mainWindow;
+    this.mainWindow = mainWindow;
+    mainWindow.on('closed', () => {
+      if (this.mainWindow === mainWindow) {
+        this.mainWindow = undefined;
+      }
+    });
+    void this.loadRenderer(mainWindow, 'main');
+    return mainWindow;
   }
 
   createOverlayWindow(): BrowserWindow {
     const bounds = this.regionToBounds(this.overlayState.region);
     const preloadPath = this.resolvePreloadPath();
-    this.overlayWindow = new BrowserWindow({
+    const overlayWindow = new BrowserWindow({
       ...bounds,
       frame: false,
       transparent: true,
@@ -61,8 +67,14 @@ export class WindowManager {
         sandbox: false
       }
     });
-    this.overlayWindow.setAlwaysOnTop(true, 'screen-saver');
-    this.overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    this.overlayWindow = overlayWindow;
+    overlayWindow.on('closed', () => {
+      if (this.overlayWindow === overlayWindow) {
+        this.overlayWindow = undefined;
+      }
+    });
+    overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     this.applyOverlayMousePolicy();
     void this.loadRenderer(this.overlayWindow, 'overlay');
 
@@ -160,8 +172,20 @@ export class WindowManager {
 
   private broadcastOverlayState(): void {
     const state = this.getOverlayState();
-    this.mainWindow?.webContents.send('overlay:state', state);
-    this.overlayWindow?.webContents.send('overlay:state', state);
+    if (
+      this.mainWindow &&
+      !(typeof this.mainWindow.isDestroyed === 'function' && this.mainWindow.isDestroyed()) &&
+      !(typeof this.mainWindow.webContents.isDestroyed === 'function' && this.mainWindow.webContents.isDestroyed())
+    ) {
+      this.mainWindow.webContents.send('overlay:state', state);
+    }
+    if (
+      this.overlayWindow &&
+      !(typeof this.overlayWindow.isDestroyed === 'function' && this.overlayWindow.isDestroyed()) &&
+      !(typeof this.overlayWindow.webContents.isDestroyed === 'function' && this.overlayWindow.webContents.isDestroyed())
+    ) {
+      this.overlayWindow.webContents.send('overlay:state', state);
+    }
   }
 
   private regionToBounds(region: CaptureRegion): Electron.Rectangle {

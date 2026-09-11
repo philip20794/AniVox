@@ -1,31 +1,40 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useAppStore } from '../stores/appStore';
 
 const store = useAppStore();
+const recentSubtitles = computed(() => store.detectedSubtitles.slice(-4).reverse());
+
+function speakerName(speakerId: string | undefined): string {
+  if (!speakerId) return 'Unbekannter Sprecher';
+  return store.episodeCharacters.find((character) => character.characterId === speakerId)?.canonicalName ?? speakerId;
+}
+
+function formatCueTime(milliseconds: number | undefined): string {
+  if (milliseconds === undefined || !Number.isFinite(milliseconds)) return '--:--';
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${String(Math.floor(totalSeconds / 60)).padStart(2, '0')}:${String(totalSeconds % 60).padStart(2, '0')}`;
+}
 </script>
 
 <template>
-  <section class="panel subtitle-panel">
-    <h2>Erkannter Untertitel</h2>
-    <div class="subtitle-block">
-      <span>OCR roh</span>
-      <p>"{{ store.rawSubtitle || 'Noch kein Untertitel erkannt.' }}"</p>
+  <section class="panel subtitle-panel compact-subtitle-panel">
+    <header class="panel-heading">
+      <div><p class="eyebrow">Live</p><h2>Untertitel</h2></div>
+      <span class="subtitle-time">{{ formatCueTime(store.browserBridge.currentCue?.startMs) }}</span>
+    </header>
+    <div class="current-subtitle">
+      <span>{{ store.currentSpeaker || 'Unbekannter Sprecher' }}</span>
+      <p>{{ store.normalizedSubtitle || 'Noch kein Untertitel erkannt.' }}</p>
     </div>
-    <div class="subtitle-block">
-      <span>Bereinigt</span>
-      <p>"{{ store.normalizedSubtitle || 'Noch kein bereinigter Text.' }}"</p>
+    <div v-if="recentSubtitles.length > 0" class="recent-subtitles">
+      <p class="eyebrow">Zuletzt erkannt</p>
+      <ol>
+        <li v-for="subtitle in recentSubtitles" :key="`${subtitle.acceptedAt}-${subtitle.normalizedText}`">
+          <span>{{ speakerName(subtitle.speakerId) }}</span>
+          <p>{{ subtitle.normalizedText }}</p>
+        </li>
+      </ol>
     </div>
-    <div class="confidence">
-      <span>OCR Confidence</span>
-      <strong>{{ Math.round(store.ocrConfidence * 100) }} %</strong>
-    </div>
-    <img v-if="store.debugImageDataUrl" class="debug-image" :src="store.debugImageDataUrl" alt="OCR Debug-Vorschau" />
-    <ol class="history">
-      <li v-for="subtitle in store.detectedSubtitles" :key="`${subtitle.acceptedAt}-${subtitle.normalizedText}`">
-        <span>{{ new Date(subtitle.acceptedAt).toLocaleTimeString('de-DE') }}</span>
-        {{ subtitle.normalizedText }}
-      </li>
-    </ol>
   </section>
 </template>
-

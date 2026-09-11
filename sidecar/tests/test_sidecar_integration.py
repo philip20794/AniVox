@@ -20,8 +20,7 @@ def sidecar_process() -> Iterator[tuple[subprocess.Popen[str], int]]:
     process = subprocess.Popen(
         [
             sys.executable,
-            "-m",
-            "sidecar.app.main",
+            str(Path(__file__).resolve().parents[1] / "entrypoint.py"),
             "--host",
             "127.0.0.1",
             "--port",
@@ -102,5 +101,33 @@ def test_tts_reports_missing_voice_without_model(sidecar_process: tuple[subproce
             response = json.loads(await socket.recv())
             assert response["type"] == "error"
             assert "Piper-Stimme fehlt" in response["payload"]["message"]
+
+    asyncio.run(scenario())
+
+
+def test_speaker_identify_window_reports_unknown_without_models(sidecar_process: tuple[subprocess.Popen[str], int]) -> None:
+    _process, port = sidecar_process
+
+    async def scenario() -> None:
+        async with websockets.connect(f"ws://127.0.0.1:{port}") as socket:
+            await socket.recv()
+            await socket.send(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "id": "speaker-window-1",
+                        "type": "speaker.identify-window",
+                        "payload": {
+                            "targetMs": 1000,
+                            "windowBeforeMs": 120,
+                            "windowAfterMs": 700,
+                            "minimumSamplesMs": 300,
+                        },
+                    }
+                )
+            )
+            response = json.loads(await socket.recv())
+            assert response["type"] == "speaker.identified"
+            assert response["payload"]["speakerId"] == "unknown"
 
     asyncio.run(scenario())

@@ -64,5 +64,34 @@ class AudioRingBuffer:
         start_ms = self.start_time_ms + int((min(self.total_written, self.capacity) - count) * 1000 / self.sample_rate)
         return AudioWindow(data, start_ms, self.sample_rate)
 
+    def window(self, start_ms: int, end_ms: int) -> AudioWindow:
+        if end_ms <= start_ms or self.total_written <= 0:
+            return AudioWindow(np.zeros(0, dtype=np.float32), start_ms, self.sample_rate)
+
+        available_samples = min(self.total_written, self.capacity)
+        buffer_start_ms = self.start_time_ms
+        buffer_end_ms = buffer_start_ms + int(available_samples * 1000 / self.sample_rate)
+        clamped_start_ms = max(start_ms, buffer_start_ms)
+        clamped_end_ms = min(end_ms, buffer_end_ms)
+        if clamped_end_ms <= clamped_start_ms:
+            return AudioWindow(np.zeros(0, dtype=np.float32), clamped_start_ms, self.sample_rate)
+
+        start_offset = int((clamped_start_ms - buffer_start_ms) * self.sample_rate / 1000)
+        end_offset = int((clamped_end_ms - buffer_start_ms) * self.sample_rate / 1000)
+        count = max(0, end_offset - start_offset)
+        if count <= 0:
+            return AudioWindow(np.zeros(0, dtype=np.float32), clamped_start_ms, self.sample_rate)
+
+        buffer_order_start = (self.write_index - available_samples) % self.capacity
+        start = (buffer_order_start + start_offset) % self.capacity
+        end = start + count
+        if end <= self.capacity:
+            data = self.samples[start:end].copy()
+        else:
+            first = self.capacity - start
+            data = np.concatenate((self.samples[start:], self.samples[: end % self.capacity])).astype(np.float32, copy=False)
+
+        return AudioWindow(data, clamped_start_ms, self.sample_rate)
+
     def duration_ms(self) -> int:
         return int(min(self.total_written, self.capacity) * 1000 / self.sample_rate)

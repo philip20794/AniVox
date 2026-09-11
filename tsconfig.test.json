@@ -11,5 +11,16 @@
       "@shared/*": ["src/shared/*"]
     }
   },
-  "include": ["tests/**/*.ts", "src/shared/**/*.ts", "src/main/settingsStore.ts", "src/renderer/services/screenGeometry.ts"]
+  "include": [
+    "tests/**/*.ts",
+    "src/shared/**/*.ts",
+    "src/main/browserBridgeServer.ts",
+    "src/main/settingsStore.ts",
+    "src/main/episodeAnalysisService.ts",
+    "src/main/episodeQueueService.ts",
+    "src/main/openAiTokenUsageStore.ts",
+    "src/renderer/services/screenGeometry.ts",
+    "src/renderer/services/preparedAudioIndex.ts",
+    "src/renderer/services/sidecarClient.ts"
+  ]
 }
