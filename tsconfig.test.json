@@ -19,6 +19,7 @@
     "src/main/episodeAnalysisService.ts",
     "src/main/episodeQueueService.ts",
     "src/main/openAiTokenUsageStore.ts",
+    "src/main/windows.ts",
     "src/renderer/services/screenGeometry.ts",
     "src/renderer/services/preparedAudioIndex.ts",
     "src/renderer/services/sidecarClient.ts"

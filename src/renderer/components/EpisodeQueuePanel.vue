@@ -35,9 +35,26 @@ function pipelinePercent(status: EpisodePipelineStatus): number {
 }
 
 function pipelineDetail(status: EpisodePipelineStatus): string {
-  if (status.state === 'failed') return status.error ?? 'Verarbeitung fehlgeschlagen';
-  if (status.totalUnits <= 0) return pipelineLabel(status);
-  return `${status.completedUnits} von ${status.totalUnits}`;
+  const duration = formatPipelineDuration(status);
+  const detail = status.state === 'failed'
+    ? status.error ?? 'Verarbeitung fehlgeschlagen'
+    : status.totalUnits <= 0
+      ? pipelineLabel(status)
+      : `${status.completedUnits} von ${status.totalUnits}`;
+  return duration ? `${detail} · ${duration}` : detail;
+}
+
+function formatPipelineDuration(status: EpisodePipelineStatus): string | null {
+  const storedMs = Math.max(0, status.elapsedMs || 0);
+  const activeMs = status.state === 'in_progress' && status.startedAt
+    ? Math.max(0, Date.now() - Date.parse(status.startedAt))
+    : 0;
+  const totalSeconds = Math.floor((storedMs + activeMs) / 1_000);
+  if (totalSeconds < 1) return null;
+  if (totalSeconds < 60) return `${totalSeconds} Sek.`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  if (totalMinutes < 60) return `${totalMinutes} Min.`;
+  return `${Math.floor(totalMinutes / 60)} Std. ${totalMinutes % 60} Min.`;
 }
 
 function subtitleTracks(item: EpisodeQueueItem) {

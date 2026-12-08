@@ -306,6 +306,50 @@ describe('EpisodeQueueService', () => {
     });
   });
 
+  it('accumulates active pipeline duration across an interrupted preload', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-09-11T10:00:00.000Z'));
+      const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-pipeline-duration-'));
+      temporaryPaths.push(root);
+      const service = new EpisodeQueueService(root);
+      const queued = await service.enqueue(request('duration'));
+      await service.update(queued.item.id, {
+        analysisHash: 'd'.repeat(64),
+        analysis: {
+          schemaVersion: 5,
+          seriesId: 'one-piece',
+          episodeId: 'duration',
+          episodeInfo: { animeTitle: 'One Piece', episodeNumber: 'duration', episodeTitle: null },
+          characters: [],
+          lines: []
+        }
+      });
+
+      const firstRun = await service.claimNextPipeline('qwen', 'qwen-first');
+      expect(firstRun?.item.pipelines.qwen.startedAt).toBe('2026-09-11T10:00:00.000Z');
+      vi.setSystemTime(new Date('2026-09-11T10:02:00.000Z'));
+      await service.updatePipeline(queued.item.id, 'qwen', 'qwen-first', {
+        state: 'partial', completedUnits: 4, totalUnits: 10
+      });
+
+      const paused = await service.get(queued.item.id);
+      expect(paused?.item.pipelines.qwen).toMatchObject({ elapsedMs: 120_000, startedAt: null });
+
+      vi.setSystemTime(new Date('2026-09-11T10:05:00.000Z'));
+      await service.claimNextPipeline('qwen', 'qwen-second');
+      vi.setSystemTime(new Date('2026-09-11T10:06:30.000Z'));
+      await service.updatePipeline(queued.item.id, 'qwen', 'qwen-second', {
+        state: 'completed', completedUnits: 10, totalUnits: 10
+      });
+
+      const completed = await service.get(queued.item.id);
+      expect(completed?.item.pipelines.qwen).toMatchObject({ elapsedMs: 210_000, startedAt: null, state: 'completed' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps episode metadata and payloads isolated during rapid episode switches', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-rapid-switch-'));
     temporaryPaths.push(root);

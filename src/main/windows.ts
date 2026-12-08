@@ -32,7 +32,12 @@ export class WindowManager {
         preload: preloadPath,
         nodeIntegration: false,
         contextIsolation: true,
-        sandbox: false
+        sandbox: false,
+        // Cue selection, sidecar reconnects and the episode workers currently
+        // run in this renderer. Chromium otherwise throttles their timers once
+        // AniVox has been covered/minimized for a while, even though Crunchyroll
+        // playback and local TTS must continue in the background.
+        backgroundThrottling: false
       }
     });
 

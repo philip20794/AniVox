@@ -12,6 +12,10 @@ export interface EpisodePipelineStatus {
   error: string | null;
   /** Ownership token. Only this job may publish further updates. */
   jobId: string | null;
+  /** Start of the current uninterrupted worker run, if one is active. */
+  startedAt: string | null;
+  /** Total active processing time across completed and interrupted worker runs. */
+  elapsedMs: number;
   updatedAt: string;
 }
 

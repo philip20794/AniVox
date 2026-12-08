@@ -304,11 +304,14 @@ export class EpisodeQueueService {
         return null;
       }
       const now = new Date().toISOString();
+      const current = item.pipelines[pipeline];
       item.pipelines[pipeline] = {
-        ...item.pipelines[pipeline],
+        ...current,
         state: 'in_progress',
         error: null,
         jobId,
+        startedAt: now,
+        elapsedMs: elapsedMsAt(current, now),
         updatedAt: now
       };
       item.status = deriveQueueStatus(item);
@@ -338,6 +341,7 @@ export class EpisodeQueueService {
         ? (completedUnits > 0 ? 'partial' : 'not_started')
         : requestedState;
       const now = new Date().toISOString();
+      const staysActive = state === 'in_progress';
       item.pipelines[pipeline] = {
         ...current,
         ...patch,
@@ -345,6 +349,8 @@ export class EpisodeQueueService {
         completedUnits,
         totalUnits,
         jobId: state === 'in_progress' ? jobId : null,
+        startedAt: staysActive ? current.startedAt ?? now : null,
+        elapsedMs: staysActive ? current.elapsedMs : elapsedMsAt(current, now),
         updatedAt: now
       };
       item.status = deriveQueueStatus(item);
@@ -392,6 +398,8 @@ export class EpisodeQueueService {
               state: current.completedUnits > 0 ? 'partial' : 'not_started',
               error: null,
               jobId: null,
+              startedAt: null,
+              elapsedMs: elapsedMsAt(current, now),
               updatedAt: now
             }
           : createPipelineStatus(now);
@@ -618,7 +626,19 @@ function serializeTrackAsAss(track: BrowserBridgeSubtitleTrack): string {
 }
 
 function createPipelineStatus(now: string): EpisodePipelineStatus {
-  return { state: 'not_started', completedUnits: 0, totalUnits: 0, error: null, jobId: null, updatedAt: now };
+  return {
+    state: 'not_started', completedUnits: 0, totalUnits: 0, error: null, jobId: null,
+    startedAt: null, elapsedMs: 0, updatedAt: now
+  };
+}
+
+function elapsedMsAt(status: EpisodePipelineStatus, endedAt: string): number {
+  const base = Math.max(0, Number(status.elapsedMs) || 0);
+  if (!status.startedAt) return base;
+  const startedMs = Date.parse(status.startedAt);
+  const endedMs = Date.parse(endedAt);
+  if (!Number.isFinite(startedMs) || !Number.isFinite(endedMs)) return base;
+  return base + Math.max(0, endedMs - startedMs);
 }
 
 function normalizeQueueItem(item: EpisodeQueueItem): EpisodeQueueItem {
@@ -672,11 +692,16 @@ function normalizePipelineStatuses(item: EpisodeQueueItem): EpisodePipelineStatu
       totalUnits: Math.max(0, preload.totalLines),
       error: preload.error,
       jobId: null,
+      startedAt: null,
+      elapsedMs: 0,
       updatedAt: item.updatedAt
     };
   };
   const analysisFallback: EpisodePipelineStatus = item.analysis
-    ? { state: 'completed', completedUnits: 2, totalUnits: 2, error: null, jobId: null, updatedAt: item.lastProcessedAt ?? item.updatedAt }
+    ? {
+        state: 'completed', completedUnits: 2, totalUnits: 2, error: null, jobId: null,
+        startedAt: null, elapsedMs: 0, updatedAt: item.lastProcessedAt ?? item.updatedAt
+      }
     : createPipelineStatus(item.updatedAt);
   const normalize = (value: EpisodePipelineStatus | undefined, fallback: EpisodePipelineStatus): EpisodePipelineStatus => {
     if (!value) return fallback;
@@ -693,6 +718,8 @@ function normalizePipelineStatuses(item: EpisodeQueueItem): EpisodePipelineStatu
       totalUnits,
       error: value.error ?? null,
       jobId: state === 'in_progress' ? value.jobId ?? null : null,
+      startedAt: state === 'in_progress' ? value.startedAt ?? value.updatedAt : null,
+      elapsedMs: Math.max(0, Number(value.elapsedMs) || 0),
       updatedAt: value.updatedAt || item.updatedAt
     };
   };
@@ -709,12 +736,15 @@ function recoverInterruptedPipelines(item: EpisodeQueueItem): boolean {
   for (const pipeline of ['analysis', 'qwen', 'supertonic'] as const) {
     const current = item.pipelines[pipeline];
     if (current.state !== 'in_progress') continue;
+    const now = new Date().toISOString();
     item.pipelines[pipeline] = {
       ...current,
       state: current.completedUnits > 0 ? 'partial' : 'not_started',
       jobId: null,
       error: null,
-      updatedAt: new Date().toISOString()
+      startedAt: null,
+      elapsedMs: elapsedMsAt(current, now),
+      updatedAt: now
     };
     changed = true;
   }
