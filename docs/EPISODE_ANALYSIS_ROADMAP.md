@@ -13,7 +13,7 @@ Ausgangscommit: a1da2dac21ddfd1be538574c9aa40452b7be955c
 | AP2 | Mehrsprachige Evidenz und Sprecheranalyse | Offen | AP1 | – |
 | AP3 | Externe Charakterrecherche und Gedächtnis | Offen | AP1 | – |
 | AP4 | Mehrstufige KI-Kontrolle und Mehrfachsprecher | Offen | AP2, AP3-Schnittstelle | – |
-| AP5 | Stimmprofile, Performance und TTS-Integration | Offen | AP3, AP4 | – |
+| AP5 | Stimmprofile, Voice Casting, Performance und TTS-Integration | Offen | AP3, AP4 | – |
 | AP6 | End-to-End-Preload, Qualität und Rollout | Offen | AP1–AP5 | – |
 
 Statuswerte: Offen / In Arbeit / Blockiert / In Abnahme / Abgeschlossen. AP3 kann nach AP1 parallel zu AP2 umgesetzt werden. AP4 muss bei deaktivierter Recherche funktionieren.
@@ -92,31 +92,38 @@ Statuswerte: Offen / In Arbeit / Blockiert / In Abnahme / Abgeschlossen. AP3 kan
 **Ziel:** Passende, unterscheidbare und dauerhaft stabile deutsche Stimmen mit situationsgerechter Darstellung.
 
 - [ ] Qualitative Voice-Design-Felder (Gewicht, Resonanz, Stimmklang, Textur, Helligkeit, Artikulation, Behauchtheit, Dynamik, Grundtempo) und unknown-Werte ergänzen.
-- [ ] VoiceDescription aus Charakterwissen und Designziel ableiten; permanente Stimme und temporäre Emotion trennen. Keine als gemessen ausgegebenen Werte.
-- [ ] Profilversionen, Verbesserungsvorschläge, Voice-Lock/Freigabe, manuelle Overrides und gezielte Cache-Invalidierung implementieren.
+- [ ] VoiceDescription aus Charakterwissen und Designziel ableiten; strukturierte Merkmale einschließlich gender, apparentAge und pitch tatsächlich in konsistente englische Qwen-Designanweisungen übersetzen. Permanente Stimme und temporäre Emotion trennen. Keine als gemessen ausgegebenen Werte.
+- [ ] Serienweites Voice Casting mit kompaktem Kontext vorhandener Profile implementieren. Neue Figuren gemeinsam und charaktergerecht kontrastieren; häufig gemeinsam auftretende Figuren priorisieren. Lokale Profilkonflikte erkennen, begrenzten KI-Review nur bei Bedarf auslösen; keine Neubesetzung pro Episode.
+- [ ] Lokale akustische Ähnlichkeitsprüfung synthetischer Referenzen implementieren: vorhandene sherpa-onnx-/ONNX-Infrastruktur zuerst evaluieren, alternative Modelle (z. B. ECAPA-TDNN) nur bei Bedarf. Lizenz, Offlinebetrieb, Ressourcenbedarf, Vorverarbeitung, Audioqualität und versionierte, empirisch kalibrierte Vergleichsschwellen dokumentieren. Keine Audiodaten an externe Dienste senden.
+- [ ] Qwen-Kandidaten vor Freigabe und Dialogrendering mit aktiven Serienreferenzen vergleichen. Bei Konflikten Zuordnung/Design prüfen und begrenzt alternative Kandidaten erzeugen. Nach Charakterpassung, Audioqualität und akustischer Unterscheidbarkeit auswählen; bei Budgetende verwendbaren Kandidaten mit sichtbarem Konfliktstatus anbieten. Fehlende Prüfung als ungeprüft kennzeichnen und Preload nicht blockieren.
+- [ ] Embeddings anhand Audiohash, Modell-/Vorverarbeitungsversion cachen; Kandidaten wiederaufnehmbar und getrennt von aktiven Referenzen speichern. Laufzeit-, Speicher- und Generierungsbudgets festlegen; keine Prüfung pro Dialogzeile. Bestehende Modelle und CPU bevorzugen, GPU-/RAM-Nutzung mit Qwen abstimmen.
+- [ ] Serienweite Bestandsprüfung auf Wunsch, Anzeige ähnlichster Stimmen, vergleichbare Hörproben und gezielte Neugenerierung anbieten. Gesperrte oder bereits verwendete Stimmen nur nach ausdrücklicher Freigabe ersetzen.
+- [ ] Supertonic-Presetzuordnung separat anhand tatsächlich vorhandener Presets verbessern, bei erschöpfter Auswahl Mehrfachverwendung sichtbar machen. Engine-spezifische Prüfstatus und manuelle Overrides erhalten.
+- [ ] Profilversionen, Verbesserungsvorschläge, Voice-Lock/Freigabe und manuelle Overrides implementieren. Freigabe atomar; Clone-Prompt-Cache und abhängige Audio-Assets anhand tatsächlich gewählter Referenzversion/Audiohash gezielt invalidieren. Unbeteiligte Stimmen unverändert lassen.
 - [ ] Separaten Sprechtext plus Betonung, Dehnung, Stottern, Pausen, inneren Monolog, Flashback/Narration und optionale vokale Ereignisse modellieren. Originaltext bleibt unverändert.
 - [ ] Qwen- und Supertonic-Fähigkeiten tatsächlich testen; engine-spezifische Umsetzung mit verständlichem Fallback statt erfundener Tags. Tempo-/Lautstärkeanweisungen dürfen Voice-Identität nicht ändern.
-- [ ] Stimmenvergleich, manuelle Hörprobe und Regressionstests für die gesamte Preload-Kette.
+- [ ] Regressionstests für ähnliche/unähnliche Stimmen, unveränderte IDs, begrenzte Kandidatengenerierung, Prüfausfall, Locks, Freigabe, Cache-Invalidierung und Presetknappheit ergänzen; reale Referenz- und Clone-Hörproben durchführen.
 
 **Einstieg:** episodePreparation.ts, episodeAnalysisService.ts, src/shared/tts/, ttsTextNormalizer.ts, appStore.ts, sidecar/app/tts/qwen_service.py, supertonic_service.py, entsprechende TS-/Python-Tests.
 
-**Abnahme:** Bereits verwendete Stimme bleibt über Episoden stabil, auch bei Angst, Flüstern und Schreien. Freigegebene Änderung rendert nur abhängige Assets neu. Dehnungen/Stottern werden nicht buchstabiert oder als Tags gesprochen; beide Engines bleiben nutzbar. Hörproben und nicht unterstützte Merkmale dokumentieren.
+**Abnahme:** Bereits verwendete Stimme bleibt über Episoden stabil, auch bei Angst, Flüstern und Schreien. Neue Stimmen werden vor Dialogrendering auf Ähnlichkeit geprüft, Konflikte lösen begrenzte Kandidatengenerierung aus oder bleiben sichtbar; fehlende Prüfung gilt nicht als bestanden. Gleichgeschlechtliche Stimmen werden in realen Hörproben verglichen, einschließlich Clone-Ausgaben. Gesperrte und bereits verwendete Stimmen bleiben bis zur Freigabe unverändert. Freigegebene Änderung rendert nur abhängige Assets neu, auch bei identischer VoiceDescription und neuem Referenz-Audio. Embedding-Cache, Abbruch, Wiederaufnahme und Offline-Fallback sind getestet. Supertonic-Presetknappheit bleibt sichtbar. Dehnungen/Stottern werden nicht buchstabiert oder als Tags gesprochen; beide Engines bleiben nutzbar. Hörproben und nicht unterstützte Merkmale dokumentieren.
 
 ## AP6 – End-to-End-Preload, Qualitätsmessung und Rollout
 
 **Ziel:** Autonome, wiederaufnehmbare Pipeline im realen Windows-/Crunchyroll-Untertitelworkflow.
 
-- [ ] Alle Phasen in vorhandener Queue verdrahten; Serienrecherche, Identität, Sprecher, Review, Performance, Voice Design, Validierung und Audio-Rendering mit Status anzeigen.
+- [ ] Alle Phasen in vorhandener Queue verdrahten; Serienrecherche, Identität, Sprecher, Review, Performance, Voice Casting, Referenzdesign, akustische Stimmprüfung, Validierung und Audio-Rendering mit Status anzeigen.
 - [ ] Hash-/Schema-/Prompt-Versionierung, Migrations- und Cache-Invalidierungstests über alle Phasen abschließen. Registry- und Asset-Updates atomar/unter Serien-Synchronisierung durchführen.
 - [ ] Diagnose für Konflikte, unbekannte Sprecher, Tokenverbrauch, Retries/Timeouts, Cache-Hits, Fortschritt pro Engine und früheste Fehlerstelle fertigstellen.
 - [ ] Kleine geprüfte Gold-Fixtures für benannte und unbenannte Sprecher, gemischte Tracks, Fragmente, Rollenbezeichnungen, Mehrfachsprecher und Performance aufbauen. Keine kompletten geschützten Untertitel committen.
 - [ ] Baseline/Neu-Messung: Präzision + Abdeckung, falsche Merges/Splits, Sprachgruppen, Vollständigkeit, Voice-Stabilität, Tokenverbrauch, Timeouts und Cache-/Preload-Erfolg vergleichen; Ziele anhand gemessener Baseline festlegen und dokumentieren.
+- [ ] Voice-Diversity-Baseline und Neu-Messung getrennt je Engine: mindestens fünf ähnliche männliche und fünf ähnliche weibliche synthetische Zielstimmen, soweit bei Supertonic verfügbar; gleiche Figuren über unterschiedliche Texte und Performance vergleichen. Blindhörproben mit identischem und unterschiedlichem Text, Verwechslungen, Charakterpassung, Natürlichkeit, engste paarweise Embedding-Abstände, Fehlalarme/übersehene Konflikte, ungelöste Konflikte und Neugenerierungsquote dokumentieren. Kalibrierungs- und Abnahmebeispiele trennen; Schwellen und konkrete Qualitätsziele aus Baseline vor finaler Abnahme ableiten. Zusätzliche Zeit, RAM/VRAM, Speicher und API-Token erfassen; Wiederverwendung des Caches prüfen.
 - [ ] Realen Preload mehrerer Episoden ohne Wiedergabe/Originalton, Abbruch und Wiederanlauf, Offline-Fallback und Wiedergabe vorbereiteter Audios testen. Rückkehr zur vorherigen Analyseversion ermöglichen.
 - [ ] Release-/Migrationshinweise, Nutzeroptionen, verbleibende Grenzen und finale Abnahme dokumentieren.
 
 **Einstieg:** episodeQueueService.ts, episodeAnalysisService.ts, appStore.ts, Queue-/Analyse-UI, Tests und README/AGENTS bei ausdrücklicher Richtlinienentscheidung.
 
-**Abnahme:** Eine Folge lässt sich ohne laufenden Player vollständig analysieren und vertonen. Abgebrochene Arbeit setzt bei gültigem Zwischenstand fort. Qwen-/Supertonic-Pfade und bisherige OCR-/Fallback-Workflows bleiben funktionsfähig. Gold-Fixtures und reale Hörproben liefern dokumentierte Ergebnisse; keine ungeprüften Erfolgsquoten.
+**Abnahme:** Eine Folge lässt sich ohne laufenden Player vollständig analysieren und vertonen. Abgebrochene Arbeit setzt bei gültigem Zwischenstand fort. Qwen-/Supertonic-Pfade und bisherige OCR-/Fallback-Workflows bleiben funktionsfähig. Gold-Fixtures und reale Hörproben liefern dokumentierte Ergebnisse; Voice-Diversity-Ziele anhand der Baseline sind nachweisbar geprüft, einschließlich Stabilität derselben Figur, natürlicher Charakterpassung, Verwechslungen verschiedener Figuren und Ressourcenbedarf. Abweichungen und Engine-Grenzen offen dokumentieren; keine ungeprüften Erfolgsquoten.
 
 ## Validierung
 
@@ -137,9 +144,12 @@ Bei Sidecar-Änderungen zusätzlich npm run test:python. Bei Integration npm run
 | --- | --- | --- | --- |
 | 2026-12-09 | Planung | Ausgangscode gezielt gelesen, Zielkonzept und sechs Arbeitspakete definiert. Keine Laufzeittests und keine Softwareänderungen. | AP1 beginnen: Baseline und Merge-Regressionen. |
 
+| 2026-12-09 | Planung AP5/AP6 | Serienweites Voice Casting, lokale akustische Prüfung, begrenzte Kandidatenauswahl, Bestandsprüfung und Voice-Diversity-Abnahme ergänzt. Keine Softwareänderungen oder Laufzeittests; Paketstatus unverändert. | Konzept §5–6; Modellwahl und Schwellen anhand Baseline evaluieren. |
+
 ## Offene Entscheidungen vor Umsetzung
 
 - Recherche-Provider und zulässige Persistenz nach aktueller Dokumentation auswählen; keine feste Anbieterabdeckung voraussetzen.
 - AGENTS.md und vorhandene konfigurierbare Analyse-API widersprechen sich bezüglich externer Inferenz. Keine neue Cloud-Pflicht oder Provideränderung ohne ausdrückliche Richtlinienklärung.
 - Review-Schwellenwerte, Tokenbudgets und konkrete Genauigkeitsziele anhand einer überprüften Baseline bestimmen.
 - Multi-Speaker-Mischung, Wortmarker und Performance-Unterstützung je TTS-Engine praktisch überprüfen.
+- Eignung vorhandener Speaker-Embedding-Modelle für deutsche TTS-Referenzen und Clone-Ausgaben, Lizenz und Ressourcenbedarf prüfen; Modell-/Vorverarbeitungsversion, Ähnlichkeitsschwellen, Kandidatenbudget und konkrete Voice-Diversity-Ziele empirisch festlegen. Supertonic-Presetgrenzen separat dokumentieren.
