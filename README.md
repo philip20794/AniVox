@@ -165,4 +165,4 @@ AniVox nutzt keine Telemetrie, Analytics oder externen Fehlerreporter. Nur lokal
 
 ### Eigene KI-API
 
-In der lokalen `.env` im Arbeitsverzeichnis von AniVox `KI_API_KEY` und `KI_API_BASE_URL` setzen und die Anwendung neu starten. Die Datei ist von Git ausgeschlossen. Unter „Episodenvorbereitung → KI-Analyse“ kann anschließend „Eigene KI-API“ gewählt werden. Der Endpunkt muss das OpenAI Responses API einschließlich JSON-Schema-Ausgabe unterstützen; verwendet wird `ki-api-chat`. `OPENAI_API_KEY` bleibt für OpenAI unverändert.
+In der lokalen `.env` im AniVox-Benutzerverzeichnis (`%APPDATA%\AniVox\.env`; alternativ im Arbeitsverzeichnis) `KI_API_KEY` und `KI_API_BASE_URL` setzen und die Anwendung neu starten. Die Datei ist von Git ausgeschlossen. Unter „Episodenvorbereitung → KI-Analyse“ kann anschließend „Eigene KI-API“ gewählt werden. Der Endpunkt muss das OpenAI Responses API einschließlich JSON-Schema-Ausgabe unterstützen; verwendet wird `ki-api-chat`. `OPENAI_API_KEY` bleibt für OpenAI unverändert.

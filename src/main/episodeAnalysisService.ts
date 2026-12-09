@@ -364,7 +364,9 @@ export class EpisodeAnalysisService {
     this.dataRoot = path.join(userDataPath, 'data');
     // Only the two custom-provider values are loaded; existing OpenAI configuration is untouched.
     let env = '';
-    try { env = readFileSync(path.join(process.cwd(), '.env'), 'utf8'); } catch { /* Optional local configuration. */ }
+    for (const envPath of [path.join(userDataPath, '.env'), path.join(process.cwd(), '.env')]) {
+      try { env = readFileSync(envPath, 'utf8'); break; } catch { /* Try the next local location. */ }
+    }
     const localValue = (name: string): string => {
       const line = env.split(/\r?\n/).find((entry) => entry.trim().startsWith(name + '='));
       return (line?.trim().slice(name.length + 1).trim().replace(/^(["'])(.*)\1$/, '$2') || process.env[name] || '').trim();

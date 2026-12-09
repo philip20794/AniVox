@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -191,6 +192,29 @@ describe('episode preparation input', () => {
 });
 
 describe('two-phase OpenAI episode analysis', () => {
+  it('loads the installed user-data .env independently of the working directory', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-env-'));
+    temporaryPaths.push(root);
+    let authorization: string | undefined;
+    const server = createServer((req, res) => {
+      authorization = req.headers.authorization;
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'test response' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test server address');
+      await writeFile(path.join(root, '.env'), `KI_API_KEY=local-test-key\nKI_API_BASE_URL=http://127.0.0.1:${address.port}/v1\n`);
+      const service = new EpisodeAnalysisService(root, null);
+      const result = await service.analyze({ ...request(), provider: 'ki-api' });
+      expect(authorization).toBe('Bearer local-test-key');
+      expect(result.error).toContain('test response');
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+  });
+
   it('uses the custom provider without consuming the OpenAI quota', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-custom-api-'));
     temporaryPaths.push(root);
