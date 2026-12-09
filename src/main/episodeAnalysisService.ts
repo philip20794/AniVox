@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
@@ -7,6 +7,7 @@ import type {
   AnalyzeEpisodeRequest,
   AnalyzeEpisodeResult,
   CharacterAnalysis,
+  CharacterIdentityEdit,
   CharacterRegistry,
   EpisodeAnalysisPhaseCache,
   EpisodeAnalysisPhaseUsage,
@@ -31,6 +32,7 @@ import {
   MULTILINGUAL_NAME_EVIDENCE_PROMPT_VERSION
 } from '../shared/models/episodePreparation';
 import { normalizeSubtitleLanguage, requiresGermanSubtitleTranslation } from '../shared/subtitles/language';
+import { characterNameKey, identityFor, isRoleName, mergeRegistry, promptCharacters } from './characterIdentity';
 import { OpenAiTokenUsageStore } from './openAiTokenUsageStore';
 
 interface ResponseResult {
@@ -40,6 +42,22 @@ interface ResponseResult {
 
 interface ResponsesApi {
   create(params: Record<string, unknown>, options?: { timeout?: number; signal?: AbortSignal }): Promise<ResponseResult>;
+}
+
+interface StoredAnalysis {
+  name: string;
+  analysis: EpisodeSpeakerAnalysis;
+}
+
+interface SpeakerOverrides {
+  inputHash?: string;
+  lines: Record<string, string | null>;
+}
+
+interface IdentityJournal {
+  registry: CharacterRegistry;
+  edits: Array<StoredAnalysis & { invalidated: string[] }>;
+  override?: { episodeId: string; value: SpeakerOverrides };
 }
 
 interface ActiveAnalysis {
@@ -358,6 +376,7 @@ export class EpisodeAnalysisService {
   private readonly tokenUsageStore: OpenAiTokenUsageStore;
   private readonly inFlight = new Map<string, Promise<AnalyzeEpisodeResult>>();
   private readonly activeAnalyses = new Map<string, ActiveAnalysis>();
+  private readonly seriesOperations = new Map<string, Promise<unknown>>();
   private manifestOperation: Promise<unknown> = Promise.resolve();
 
   constructor(userDataPath: string, api?: ResponsesApi | null, tokenUsageStore?: OpenAiTokenUsageStore, customApi?: ResponsesApi | null) {
@@ -391,11 +410,14 @@ export class EpisodeAnalysisService {
   ): Promise<AnalyzeEpisodeResult> {
     request = request.provider === 'ki-api' ? { ...request, model: 'ki-api-chat' } : request;
     const requestHash = createEpisodeAnalysisHash(request);
-    const inFlightKey = requestHash + ':' + request.allowLowQuota + ':' + request.aiEnabled;
+    const inFlightKey = requestHash + ':' + request.allowLowQuota + ':' + request.aiEnabled + ':' + (request.previousIdentityAnalysisHash ?? '');
     const running = this.inFlight.get(inFlightKey);
     if (running) return running;
     const controller = new AbortController();
-    const promise = this.analyzeOnce(request, requestHash, controller.signal, onProgress).finally(() => {
+    const promise = this.withSeriesLock(request.context.seriesId, async () => {
+      controller.signal.throwIfAborted();
+      return this.analyzeOnce(request, requestHash, controller.signal, onProgress);
+    }).finally(() => {
       if (this.inFlight.get(inFlightKey) === promise) this.inFlight.delete(inFlightKey);
       if (this.activeAnalyses.get(inFlightKey)?.controller === controller) this.activeAnalyses.delete(inFlightKey);
     });
@@ -466,11 +488,9 @@ export class EpisodeAnalysisService {
     let activeStage: EpisodeAnalysisProgress['stage'] = 'character-identification';
     const seriesDir = this.seriesDir(request.context.seriesId);
     const registryPath = path.join(seriesDir, 'characters.json');
-    const loadedRegistry = await readJson<CharacterRegistry>(registryPath)
-      ?? emptyRegistry(request.context.seriesId, request.context.seriesName);
-    const normalizedRegistry = normalizeRegistry(loadedRegistry);
-    let registry = normalizedRegistry.registry;
-    if (normalizedRegistry.changed) await atomicWriteJson(registryPath, registry);
+    const loadedRegistry = await this.loadRegistry(request.context.seriesId);
+    let registry = loadedRegistry ?? emptyRegistry(request.context.seriesId, request.context.seriesName);
+    const identityInputHash = hashJson(request.lines);
 
     let phaseUsage = emptyPhaseUsage();
     let phaseCache = emptyPhaseCache();
@@ -522,9 +542,9 @@ export class EpisodeAnalysisService {
         characterPhase.fromCache ? null : characterPhase.usage
       );
 
-      const merged = mergeRegistry(registry, characterPhase.output.characters, request.context.seriesName);
+      const merged = mergeRegistry(registry, characterPhase.output.characters, request);
+      if (merged.registry !== loadedRegistry) await atomicWriteJson(registryPath, merged.registry);
       registry = merged.registry;
-      await atomicWriteJson(registryPath, registry);
       const stableCharacterHash = createCharacterIdentificationHash(request, registry);
       if (stableCharacterHash !== characterPhase.inputHash) {
         await this.saveCharacterPhase(request, { ...characterPhase, inputHash: stableCharacterHash });
@@ -554,7 +574,7 @@ export class EpisodeAnalysisService {
             ? `Sprecherzuordnung und Übersetzung wurden an die KI gesendet (Timeout nach ${request.provider === 'ki-api' ? '15 Minuten' : ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
             : `Sprecherzuordnung wurde an die KI gesendet (Timeout nach ${request.provider === 'ki-api' ? '15 Minuten' : ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
         );
-        dialoguePhase = await this.runDialogueAnalysis(request, identification, registry, dialogueHash, signal);
+        dialoguePhase = await this.runDialogueAnalysis(request, identification, registry, dialogueHash, signal, merged.aliases);
         const durationMs = Date.now() - requestStartedAt;
         reportProgress(
           'speaker-assignment',
@@ -573,11 +593,29 @@ export class EpisodeAnalysisService {
       );
 
       const validatedDialogue = validateDialogueAnalysis(dialoguePhase.output, request, registry, true);
+      const overrides = await this.readSpeakerOverrides(request.context.seriesId, request.context.episodeId);
+      if (overrides && (!overrides.inputHash || overrides.inputHash === identityInputHash)) {
+        const eligible = new Set(registry.characters.filter((entry) =>
+          canAssignSpeaker(entry, request.context.episodeId)).map((entry) => entry.characterId));
+        for (const line of validatedDialogue.analysis.lines) {
+          if (!Object.hasOwn(overrides.lines, line.lineId)) continue;
+          const speakerId = resolveCharacterId(registry, overrides.lines[line.lineId] ?? null);
+          line.speakerId = speakerId && eligible.has(speakerId) ? speakerId : null;
+        }
+        repairInconsistentSpeechGroups(validatedDialogue.analysis.lines);
+      }
       const usedSpeakerIds = new Set(
         validatedDialogue.analysis.lines
           .map((line) => line.speakerId)
           .filter((speakerId): speakerId is string => speakerId !== null)
       );
+      const speakingIds = new Set(validatedDialogue.analysis.lines.filter(isSpeakingLine).map((line) => line.speakerId));
+      const updatedCharacters = registry.characters.map((character): CharacterAnalysis =>
+        speakingIds.has(character.characterId) && character.identity?.speaking === 'unverified'
+          ? { ...character, identity: { ...character.identity, speaking: 'speaking' } } : character);
+      if (updatedCharacters.some((character, index) => character !== registry.characters[index])) {
+        registry = { ...registry, characters: updatedCharacters, updatedAt: new Date().toISOString() };
+      }
       const analysisHash = createFinalAnalysisHash(dialogueHash);
       const stableAnalysis: EpisodeSpeakerAnalysis = {
         schemaVersion: EPISODE_ANALYSIS_SCHEMA_VERSION,
@@ -589,6 +627,7 @@ export class EpisodeAnalysisService {
           episodeTitle: identification.episodeTitle
         },
         characters: registry.characters.filter((character) => usedSpeakerIds.has(character.characterId)),
+        identityInputHash,
         lines: validatedDialogue.analysis.lines
       };
       const analysisPath = path.join(
@@ -596,7 +635,20 @@ export class EpisodeAnalysisService {
         'episodes',
         safeId(request.context.episodeId) + '-' + analysisHash + '.json'
       );
+      if (request.previousIdentityAnalysisHash && request.previousIdentityAnalysisHash !== analysisHash) {
+        const previous = await this.findEpisodeAnalysis(request.context.seriesId, request.context.episodeId, request.previousIdentityAnalysisHash);
+        if (previous && (!previous.analysis.identityInputHash || previous.analysis.identityInputHash === identityInputHash)) {
+          await this.reuseUnaffectedAudio(previous, stableAnalysis, analysisHash);
+        }
+      }
       await atomicWriteJson(analysisPath, stableAnalysis);
+      if (registry.legacyReview?.episodeIds.includes(request.context.episodeId)) {
+        registry = { ...registry, legacyReview: {
+          ...registry.legacyReview,
+          episodeIds: registry.legacyReview.episodeIds.filter((id) => id !== request.context.episodeId)
+        } };
+      }
+      if (registry !== merged.registry) await atomicWriteJson(registryPath, registry);
       if (phaseUsage.total && request.provider !== 'ki-api') {
         tokenUsage = await this.tokenUsageStore.getSnapshot(request.tokenPolicy, phaseUsage.total.totalTokens);
       }
@@ -662,7 +714,7 @@ export class EpisodeAnalysisService {
       input: JSON.stringify({
         taskVersion: characterPromptVersion(request),
         episode: request.context,
-        knownCharacters: registry.characters,
+        knownCharacters: promptCharacters(registry.characters, request.context.episodeId),
         lines: openAiLines(request),
         ...(request.subtitleEvidence ? { subtitleEvidence: request.subtitleEvidence } : {})
       }),
@@ -703,10 +755,11 @@ export class EpisodeAnalysisService {
     identification: EpisodeIdentification,
     registry: CharacterRegistry,
     inputHash: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    aliases: ReadonlyMap<string, string>
   ): Promise<PhaseState<EpisodeDialogueAnalysis>> {
     const translationRequired = requiresGermanSubtitleTranslation(request.subtitleLanguage);
-    const allowedSpeakerIds = registry.characters.map((character) => character.characterId);
+    const allowedSpeakerIds = promptCharacters(registry.characters, request.context.episodeId).map((character) => character.characterId);
     const response = await (request.provider === 'ki-api' ? this.customApi! : this.api!).create({
       model: request.model,
       reasoning: { effort: request.reasoning },
@@ -720,8 +773,8 @@ export class EpisodeAnalysisService {
         ...(translationRequired
           ? { sourceSubtitleLanguage: request.subtitleLanguage, targetSubtitleLanguage: 'de-DE' }
           : {}),
-        newlyIdentifiedCharacters: identification.characters,
-        knownCharacters: registry.characters,
+        newlyIdentifiedCharacters: promptCharacters(identification.characters, request.context.episodeId),
+        knownCharacters: promptCharacters(registry.characters, request.context.episodeId),
         lines: openAiLines(request),
         ...(request.subtitleEvidence ? { subtitleEvidence: request.subtitleEvidence } : {})
       }),
@@ -745,7 +798,7 @@ export class EpisodeAnalysisService {
       validated = validateDialogueAnalysis(
         JSON.parse(response.output_text) as unknown,
         request,
-        registry
+        registry, false, aliases
       );
     } catch (error) {
       throw new PhaseOutputError('speakerAssignment', response.output_text, usage, error);
@@ -846,28 +899,113 @@ export class EpisodeAnalysisService {
   }
 
   async updateCharacter(seriesId: string, character: CharacterAnalysis): Promise<CharacterRegistry> {
-    const registryPath = path.join(this.seriesDir(seriesId), 'characters.json');
-    const loaded = await readJson<CharacterRegistry>(registryPath);
-    if (!loaded) throw new Error('Character Registry wurde noch nicht erstellt.');
-    const registry = normalizeRegistry(loaded).registry;
-    const normalizedCharacter = sanitizeCharacter(character);
-    if (!normalizedCharacter) throw new Error('Ungültige Charakterdaten.');
-    const characters = registry.characters.map((entry) =>
-      entry.characterId === normalizedCharacter.characterId ? normalizedCharacter : entry
-    );
-    if (!characters.some((entry) => entry.characterId === normalizedCharacter.characterId)) {
-      characters.push(normalizedCharacter);
-    }
-    const next = {
-      ...registry,
-      schemaVersion: CHARACTER_REGISTRY_SCHEMA_VERSION,
-      characters,
-      updatedAt: new Date().toISOString()
-    };
-    await atomicWriteJson(registryPath, next);
-    await this.updateCharacterInEpisodeAnalyses(seriesId, normalizedCharacter);
-    await this.invalidateSeriesManifests(seriesId);
-    return next;
+    return this.withSeriesLock(seriesId, async () => {
+      const registry = await this.requireRegistry(seriesId);
+      const old = registry.characters.find((entry) => entry.characterId === character.characterId);
+      const sanitized = sanitizeCharacter(character, true);
+      if (!old || !sanitized) throw new Error('Ungültige Charakterdaten.');
+      const identity = identityFor(old, 'legacy');
+      const voiceChanged = JSON.stringify(old.voiceProfile) !== JSON.stringify(sanitized.voiceProfile);
+      const updated: CharacterAnalysis = {
+        ...old,
+        canonicalName: sanitized.canonicalName,
+        voiceProfile: sanitized.voiceProfile,
+        identity: {
+          ...identity,
+          kind: sanitized.canonicalName !== old.canonicalName
+            ? (isRoleName(sanitized.canonicalName) ? 'provisional' : 'named') : identity.kind,
+          ...(voiceChanged ? { voiceLocked: true } : {})
+        }
+      };
+      return this.commitIdentityEdit(seriesId, registry, {
+        ...registry, characters: registry.characters.map((entry) => entry === old ? updated : entry)
+      });
+    });
+  }
+
+  async editCharacterIdentity(seriesId: string, edit: CharacterIdentityEdit): Promise<CharacterRegistry> {
+    return this.withSeriesLock(seriesId, async () => {
+      const registry = await this.requireRegistry(seriesId);
+      const id = 'fromId' in edit ? edit.fromId : edit.characterId;
+      const source = registry.characters.find((entry) => entry.characterId === id);
+      if (!source) throw new Error('Die Figur wurde nicht gefunden.');
+      const identity = identityFor(source, 'legacy');
+      if (edit.kind === 'confirm-alias' || edit.kind === 'reject-alias' || edit.kind === 'set-speaking') {
+        const name = edit.kind === 'set-speaking' ? null : edit.name.trim();
+        const key = characterNameKey(name);
+        if (edit.kind === 'confirm-alias' && (isRoleName(name) || identity.kind !== 'named')) {
+          throw new Error('Für einen serienweiten Alias sind ein eindeutiger Figurenname und ein Alias ohne Rollenbezeichnung erforderlich.');
+        }
+        if (name === '' || (edit.kind === 'reject-alias' && !identity.aliases.some((alias) => characterNameKey(alias.name) === key))) {
+          throw new Error('Der Alias wurde nicht gefunden.');
+        }
+        const aliases = identity.aliases.filter((alias) => alias.source !== 'manual' || characterNameKey(alias.name) !== key);
+        if (name) aliases.push({
+          name, kind: isRoleName(name) ? 'role' : 'name', source: 'manual',
+          status: edit.kind === 'reject-alias' ? 'rejected' : 'confirmed'
+        });
+        const updated: CharacterAnalysis = {
+          ...source,
+          aliases: edit.kind === 'reject-alias' ? source.aliases.filter((alias) => characterNameKey(alias) !== key)
+            : name ? [...new Set([...source.aliases, name])] : source.aliases,
+          identity: edit.kind === 'set-speaking' ? { ...identity, speaking: edit.speaking } : { ...identity, aliases }
+        };
+        return this.commitIdentityEdit(seriesId, registry, {
+          ...registry, characters: registry.characters.map((entry) => entry === source ? updated : entry),
+          ...(edit.kind === 'reject-alias' ? {
+            mergeProposals: registry.mergeProposals?.filter((proposal) => characterNameKey(proposal.name) !== key
+              || (proposal.fromId !== id && proposal.toId !== id)) ?? []
+          } : {})
+        });
+      }
+      const at = new Date().toISOString();
+      if (edit.kind === 'merge') {
+        const target = registry.characters.find((entry) => entry.characterId === edit.toId);
+        if (!target || target === source || target.identity?.speaking === 'non-speaking'
+          || (target.identity?.kind === 'provisional' && target.identity.episodeId !== identity.episodeId)) {
+          throw new Error('Ungültiges Merge-Ziel.');
+        }
+        const targetIdentity = identityFor(target, 'legacy');
+        const confirmedName = source.canonicalName && !isRoleName(source.canonicalName) ? source.canonicalName : null;
+        const aliases = [
+          ...targetIdentity.aliases.filter((alias) => alias.status !== 'rejected'
+            || characterNameKey(alias.name) !== characterNameKey(confirmedName)),
+          ...identity.aliases.filter((alias) => alias.status !== 'rejected')
+        ];
+        if (confirmedName) aliases.push({ name: confirmedName, kind: 'name', source: 'manual', status: 'confirmed' });
+        const merged: CharacterAnalysis = {
+          ...target,
+          aliases: [...new Set(aliases.map((entry) => entry.name))],
+          identity: { ...targetIdentity, aliases }
+        };
+        return this.commitIdentityEdit(seriesId, registry, {
+          ...registry,
+          characters: registry.characters.filter((entry) => entry !== source).map((entry) => entry === target ? merged : entry),
+          identityChanges: [...(registry.identityChanges ?? []), { kind: 'merge', fromId: id, toId: edit.toId, at, source }],
+          mergeProposals: registry.mergeProposals?.filter((entry) => entry.fromId !== id && entry.toId !== id) ?? []
+        });
+      }
+      const stored = await this.findEpisodeAnalysis(seriesId, edit.episodeId, edit.analysisHash);
+      const line = stored?.analysis.lines.find((entry) => entry.lineId === edit.lineId);
+      if (!stored || !line || line.speakerId !== id || !edit.name.trim()) {
+        throw new Error('Für die Abspaltung muss der aktuelle Untertitel dieser Figur zugeordnet sein.');
+      }
+      const name = edit.name.trim();
+      const split: CharacterAnalysis = {
+        ...source, characterId: 'char_' + randomUUID().replace(/-/g, ''), canonicalName: name, aliases: [],
+        identity: {
+          kind: isRoleName(name) ? 'provisional' : 'named',
+          ...(isRoleName(name) ? { episodeId: edit.episodeId } : {}),
+          speaking: 'speaking', aliases: []
+        }
+      };
+      return this.commitIdentityEdit(seriesId, registry, {
+        ...registry, characters: [...registry.characters, split],
+        identityChanges: [...(registry.identityChanges ?? []), {
+          kind: 'split', fromId: id, toId: split.characterId, at, source, episodeId: edit.episodeId, lineId: edit.lineId
+        }]
+      }, { stored, lineId: edit.lineId, speakerId: split.characterId });
+    });
   }
 
   async updateLineSpeaker(
@@ -877,27 +1015,15 @@ export class EpisodeAnalysisService {
     lineId: string,
     speakerId: string | null
   ): Promise<EpisodeSpeakerAnalysis | null> {
-    if (!/^[a-f0-9]{64}$/.test(analysisHash)) return null;
-    const analysisPath = path.join(
-      this.seriesDir(seriesId),
-      'episodes',
-      safeId(episodeId) + '-' + analysisHash + '.json'
-    );
-    const analysis = await readJson<EpisodeSpeakerAnalysis>(analysisPath);
-    if (!analysis || analysis.schemaVersion !== EPISODE_ANALYSIS_SCHEMA_VERSION) return null;
-    if (speakerId && !analysis.characters.some((character) => character.characterId === speakerId)) {
-      const loadedRegistry = await readJson<CharacterRegistry>(path.join(this.seriesDir(seriesId), 'characters.json'));
-      const registry = loadedRegistry ? normalizeRegistry(loadedRegistry).registry : null;
-      const found = registry?.characters.find((entry) => entry.characterId === speakerId);
-      if (!found) return null;
-      analysis.characters.push(found);
-    }
-    const line = analysis.lines.find((entry) => entry.lineId === lineId);
-    if (!line) return null;
-    line.speakerId = speakerId;
-    await atomicWriteJson(analysisPath, analysis);
-    await this.deleteManifest(seriesId, episodeId, analysisHash);
-    return analysis;
+    return this.withSeriesLock(seriesId, async () => {
+      const registry = await this.requireRegistry(seriesId);
+      const stored = await this.findEpisodeAnalysis(seriesId, episodeId, analysisHash);
+      if (!stored?.analysis.lines.some((line) => line.lineId === lineId)) return null;
+      const candidate = registry.characters.find((entry) => entry.characterId === speakerId);
+      if (speakerId && (!candidate || !canAssignSpeaker(candidate, episodeId))) return null;
+      await this.commitIdentityEdit(seriesId, registry, registry, { stored, lineId, speakerId });
+      return (await this.findEpisodeAnalysis(seriesId, episodeId, analysisHash))?.analysis ?? null;
+    });
   }
 
   async loadAudioManifest(
@@ -1033,8 +1159,14 @@ export class EpisodeAnalysisService {
 
   async deleteEpisodeData(seriesId: string, episodeId: string): Promise<void> {
     await this.cancelEpisode(seriesId, episodeId);
+    return this.withSeriesLock(seriesId, () => this.deleteEpisodeFiles(seriesId, episodeId));
+  }
+
+  private async deleteEpisodeFiles(seriesId: string, episodeId: string): Promise<void> {
+    await this.finishIdentityEdit(seriesId);
     const targetDirectory = path.join(this.seriesDir(seriesId), 'episodes');
     const prefix = safeId(episodeId) + '-';
+    const overridesName = safeId(episodeId) + '.speakers.json';
     const cacheKeys = new Set<string>();
     try {
       const names = await readdir(targetDirectory);
@@ -1044,7 +1176,7 @@ export class EpisodeAnalysisService {
       }
       await Promise.all(
         names
-          .filter((name) => name.startsWith(prefix) && name.endsWith('.json'))
+          .filter((name) => name === overridesName || (name.startsWith(prefix) && name.endsWith('.json')))
           .map((name) => unlink(path.join(targetDirectory, name)).catch(() => undefined))
       );
     } catch {
@@ -1062,14 +1194,206 @@ export class EpisodeAnalysisService {
   }
 
   async getCharacterRegistry(seriesId: string): Promise<CharacterRegistry | null> {
-    const loaded = await readJson<CharacterRegistry>(path.join(this.seriesDir(seriesId), 'characters.json'));
-    return loaded ? normalizeRegistry(loaded).registry : null;
+    return this.withSeriesLock(seriesId, () => this.loadRegistry(seriesId));
+  }
+
+  async getStoredAnalysis(seriesId: string, episodeId: string, hash: string): Promise<EpisodeSpeakerAnalysis | null> {
+    return this.withSeriesLock(seriesId, async () => {
+      await this.finishIdentityEdit(seriesId);
+      return (await this.findEpisodeAnalysis(seriesId, episodeId, hash))?.analysis ?? null;
+    });
+  }
+
+  private async withSeriesLock<T>(seriesId: string, task: () => Promise<T>): Promise<T> {
+    const key = safeId(seriesId);
+    const operation = (this.seriesOperations.get(key) ?? Promise.resolve()).then(task);
+    const settled = operation.then(() => undefined, () => undefined);
+    this.seriesOperations.set(key, settled);
+    try {
+      return await operation;
+    } finally {
+      if (this.seriesOperations.get(key) === settled) this.seriesOperations.delete(key);
+    }
+  }
+
+  private async requireRegistry(seriesId: string): Promise<CharacterRegistry> {
+    const registry = await this.loadRegistry(seriesId);
+    if (!registry) throw new Error('Die Charakter-Registry wurde noch nicht erstellt.');
+    return registry;
+  }
+
+  private async loadRegistry(seriesId: string): Promise<CharacterRegistry | null> {
+    await this.finishIdentityEdit(seriesId);
+    const file = path.join(this.seriesDir(seriesId), 'characters.json');
+    const original = await readOptionalText(file);
+    if (original === null) return null;
+    const registry = JSON.parse(original) as CharacterRegistry;
+    if (registry.schemaVersion === CHARACTER_REGISTRY_SCHEMA_VERSION) return registry;
+    if (![1, 2, 3].includes(registry.schemaVersion) || !Array.isArray(registry.characters)) {
+      throw new Error('Unbekannte Charakter-Registry-Version.');
+    }
+    const backup = path.join(this.seriesDir(seriesId), 'characters.pre-v4.json');
+    if (await readOptionalText(backup) === null) await atomicWriteText(backup, original);
+    const characters = registry.characters.flatMap((raw) => {
+      const character = sanitizeCharacter(raw, true);
+      return character ? [{ ...character, identity: identityFor(character, 'legacy') }] : [];
+    });
+    const suspectIds = new Set(registry.characters.filter((character) =>
+      !characters.some((entry) => entry.characterId === character.characterId)
+      || (Array.isArray(character.aliases) && character.aliases.some((alias) =>
+        typeof alias === 'string' && characterNameKey(alias) !== characterNameKey(character.canonicalName)
+      ))).map((character) => character.characterId));
+    const affected = (await this.episodeAnalyses(seriesId)).filter(({ analysis }) =>
+      analysis.lines.some((line) => line.speakerId !== null && suspectIds.has(line.speakerId))
+    );
+    const migrated: CharacterRegistry = {
+      ...registry, schemaVersion: CHARACTER_REGISTRY_SCHEMA_VERSION, characters,
+      updatedAt: new Date().toISOString(),
+      legacyReview: { characterIds: [...suspectIds], episodeIds: [...new Set(affected.map(({ analysis }) => analysis.episodeId))] }
+    };
+    await atomicWriteJson(file, migrated);
+    return migrated;
+  }
+
+  private async episodeAnalyses(seriesId: string): Promise<StoredAnalysis[]> {
+    const dir = path.join(this.seriesDir(seriesId), 'episodes');
+    const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    const analyses: StoredAnalysis[] = [];
+    for (const name of names) {
+      if (!/-[a-f0-9]{64}\.json$/.test(name)) continue;
+      const analysis = await readJson<EpisodeSpeakerAnalysis>(path.join(dir, name));
+      if (analysis?.schemaVersion === EPISODE_ANALYSIS_SCHEMA_VERSION && analysis.seriesId === seriesId
+        && Array.isArray(analysis.lines) && Array.isArray(analysis.characters)) analyses.push({ name, analysis });
+    }
+    return analyses;
+  }
+
+  private async findEpisodeAnalysis(seriesId: string, episodeId: string, hash: string): Promise<StoredAnalysis | null> {
+    if (!/^[a-f0-9]{64}$/.test(hash)) return null;
+    const name = safeId(episodeId) + '-' + hash + '.json';
+    const analysis = await readJson<EpisodeSpeakerAnalysis>(path.join(this.seriesDir(seriesId), 'episodes', name));
+    return analysis?.schemaVersion === EPISODE_ANALYSIS_SCHEMA_VERSION && analysis.seriesId === seriesId
+      && analysis.episodeId === episodeId ? { name, analysis } : null;
+  }
+
+  private speakerOverridesPath(seriesId: string, episodeId: string): string {
+    return path.join(this.seriesDir(seriesId), 'episodes', safeId(episodeId) + '.speakers.json');
+  }
+
+  private readSpeakerOverrides(seriesId: string, episodeId: string): Promise<SpeakerOverrides | null> {
+    return readJson<SpeakerOverrides>(this.speakerOverridesPath(seriesId, episodeId));
+  }
+
+  private async commitIdentityEdit(
+    seriesId: string,
+    previous: CharacterRegistry,
+    registry: CharacterRegistry,
+    lineEdit?: { stored: StoredAnalysis; lineId: string; speakerId: string | null }
+  ): Promise<CharacterRegistry> {
+    const at = new Date().toISOString();
+    const next = { ...registry, updatedAt: at };
+    const byId = new Map(registry.characters.map((entry) => [entry.characterId, entry]));
+    const previousById = new Map(previous.characters.map((entry) => [entry.characterId, entry]));
+    const edits: IdentityJournal['edits'] = [];
+    for (const stored of await this.episodeAnalyses(seriesId)) {
+      const analysis = structuredClone(stored.analysis);
+      const editLine = lineEdit?.stored.name === stored.name ? lineEdit : undefined;
+      const used = new Set<string>();
+      for (const line of analysis.lines) {
+        const id = line.lineId === editLine?.lineId ? editLine.speakerId : resolveCharacterId(registry, line.speakerId);
+        line.speakerId = id && byId.get(id)?.identity?.speaking === 'non-speaking' ? null : id;
+        if (line.speakerId) used.add(line.speakerId);
+      }
+      const historical = new Map(analysis.characters.map((entry) => [entry.characterId, entry]));
+      analysis.characters = [...used].flatMap((id) => {
+        const current = byId.get(id);
+        const snapshot = historical.get(id);
+        const character = current !== previousById.get(id) ? current ?? snapshot : snapshot ?? current;
+        return character ? [character] : [];
+      });
+      repairInconsistentSpeechGroups(analysis.lines);
+      if (JSON.stringify(analysis) !== JSON.stringify(stored.analysis)) {
+        const invalidated = changedAudioLines(stored.analysis, analysis);
+        if (invalidated.size > 0) analysis.identityAudioRevision = randomUUID();
+        edits.push({ name: stored.name, analysis, invalidated: [...invalidated] });
+      }
+    }
+    let override: IdentityJournal['override'];
+    if (lineEdit) {
+      const { episodeId, identityInputHash } = lineEdit.stored.analysis;
+      const previous = await this.readSpeakerOverrides(seriesId, episodeId);
+      override = {
+        episodeId, value: {
+          ...(identityInputHash ? { inputHash: identityInputHash } : {}),
+          lines: {
+            ...(previous?.inputHash && previous.inputHash !== identityInputHash ? {} : previous?.lines),
+            [lineEdit.lineId]: lineEdit.speakerId
+          }
+        }
+      };
+    }
+    const journal: IdentityJournal = { registry: next, edits, ...(override ? { override } : {}) };
+    await atomicWriteJson(path.join(this.seriesDir(seriesId), 'characters.pending.json'), journal);
+    await this.finishIdentityEdit(seriesId);
+    return next;
+  }
+
+  private async finishIdentityEdit(seriesId: string): Promise<void> {
+    const dir = this.seriesDir(seriesId);
+    const journalPath = path.join(dir, 'characters.pending.json');
+    const text = await readOptionalText(journalPath);
+    if (text === null) return;
+    const { registry, edits, override } = JSON.parse(text) as IdentityJournal;
+    await this.withManifestLock(async () => {
+      for (const { name, analysis, invalidated } of edits) {
+        const file = path.join(dir, 'episodes', name);
+        const manifestFile = file.replace(/\.json$/, '.audio.json');
+        if (invalidated.length) {
+          const text = await readOptionalText(manifestFile);
+          if (text !== null) {
+            const manifest = JSON.parse(text) as EpisodeAudioManifest;
+            const invalidatedIds = new Set(invalidated);
+            await atomicWriteJson(manifestFile, {
+              ...manifest, lines: manifest.lines.filter((line) => !invalidatedIds.has(line.lineId))
+            });
+          }
+        }
+        await atomicWriteJson(file, analysis);
+      }
+      if (override) await atomicWriteJson(this.speakerOverridesPath(seriesId, override.episodeId), override.value);
+      await atomicWriteJson(path.join(dir, 'characters.json'), registry);
+      await unlink(journalPath);
+    });
+  }
+
+  private async reuseUnaffectedAudio(
+    previous: StoredAnalysis, analysis: EpisodeSpeakerAnalysis, hash: string
+  ): Promise<void> {
+    const { seriesId, episodeId } = analysis;
+    const oldHash = previous.name.slice(-69, -5);
+    await this.withManifestLock(async () => {
+      const manifestFile = this.manifestPath(seriesId, episodeId, hash);
+      if (await readOptionalText(manifestFile) !== null) return;
+      const manifest = await readJson<EpisodeAudioManifest>(this.manifestPath(seriesId, episodeId, oldHash));
+      if (!manifest) return;
+      const changed = changedAudioLines(previous.analysis, analysis);
+      await atomicWriteJson(manifestFile, {
+        ...manifest, analysisHash: hash, lines: manifest.lines.filter((line) => !changed.has(line.lineId))
+      });
+    });
   }
 
   async deleteSeriesData(seriesId: string): Promise<void> {
     // A profile deletion must win over an analysis that was already writing
     // this series. Queue deletion prevents new work from being claimed.
     await this.cancelSeries(seriesId);
+    return this.withSeriesLock(seriesId, () => this.deleteSeriesFiles(seriesId));
+  }
+
+  private async deleteSeriesFiles(seriesId: string): Promise<void> {
     const targetDirectory = this.seriesDir(seriesId);
     const cacheKeys = new Set<string>();
     try {
@@ -1114,61 +1438,6 @@ export class EpisodeAnalysisService {
       'episodes',
       safeId(episodeId) + '-' + analysisHash + '.audio.json'
     );
-  }
-
-  private async deleteManifest(seriesId: string, episodeId: string, analysisHash: string): Promise<void> {
-    try {
-      await unlink(this.manifestPath(seriesId, episodeId, analysisHash));
-    } catch {
-      // Noch kein Manifest vorhanden.
-    }
-  }
-
-  private async invalidateSeriesManifests(seriesId: string): Promise<void> {
-    const episodesDir = path.join(this.seriesDir(seriesId), 'episodes');
-    const cacheKeys = new Set<string>();
-    try {
-      const names = await readdir(episodesDir);
-      for (const name of names.filter((candidate) => candidate.endsWith('.audio.json'))) {
-        const manifest = await readJson<EpisodeAudioManifest>(path.join(episodesDir, name));
-        for (const cacheKey of audioCacheKeys(manifest)) cacheKeys.add(cacheKey);
-      }
-      await Promise.all(
-        names
-          .filter((name) => name.endsWith('.audio.json'))
-          .map((name) => unlink(path.join(episodesDir, name)).catch(() => undefined))
-      );
-    } catch {
-      // Die Serie kann noch keine vorbereiteten Episoden enthalten.
-    }
-    const stillReferenced = await this.referencedAudioCacheKeys();
-    await Promise.all(
-      [...cacheKeys]
-        .filter((cacheKey) => /^[a-f0-9]{64}$/.test(cacheKey) && !stillReferenced.has(cacheKey))
-        .flatMap((cacheKey) => [
-          unlink(path.join(this.dataRoot, 'tts-cache', cacheKey + '.wav')).catch(() => undefined),
-          unlink(path.join(this.dataRoot, 'tts-cache', cacheKey + '.json')).catch(() => undefined)
-        ])
-    );
-  }
-
-  private async updateCharacterInEpisodeAnalyses(seriesId: string, character: CharacterAnalysis): Promise<void> {
-    const episodesDir = path.join(this.seriesDir(seriesId), 'episodes');
-    try {
-      const names = await readdir(episodesDir);
-      for (const name of names.filter((candidate) => /^[^-].*-[a-f0-9]{64}\.json$/.test(candidate))) {
-        if (name.endsWith('.audio.json') || name.includes('-characters-') || name.includes('-dialogue-')) continue;
-        const filePath = path.join(episodesDir, name);
-        const analysis = await readJson<EpisodeSpeakerAnalysis>(filePath);
-        if (!analysis || analysis.schemaVersion !== EPISODE_ANALYSIS_SCHEMA_VERSION) continue;
-        const index = analysis.characters.findIndex((entry) => entry.characterId === character.characterId);
-        if (index < 0) continue;
-        analysis.characters[index] = character;
-        await atomicWriteJson(filePath, analysis);
-      }
-    } catch {
-      // A series may not have episode analyses yet.
-    }
   }
 
   private async referencedAudioCacheKeys(): Promise<Set<string>> {
@@ -1293,7 +1562,7 @@ export function createCharacterIdentificationHash(
     model: request.model,
     reasoning: request.reasoning,
     episode: request.context,
-    knownCharacters: registryFingerprint(registry),
+    knownCharacters: registryFingerprint(registry, request.context.episodeId),
     lines: openAiLines(request),
     ...(request.subtitleEvidence ? { subtitleEvidence: request.subtitleEvidence } : {})
   });
@@ -1313,8 +1582,8 @@ export function createDialogueAnalysisHash(
     model: request.model,
     reasoning: request.reasoning,
     ...(translationRequired ? { sourceSubtitleLanguage, targetSubtitleLanguage: 'de-DE' } : {}),
-    newCharacters: identification.characters,
-    knownCharacters: registryFingerprint(registry),
+    newCharacters: promptCharacters(identification.characters, request.context.episodeId),
+    knownCharacters: registryFingerprint(registry, request.context.episodeId),
     lines: openAiLines(request),
     ...(request.subtitleEvidence ? { subtitleEvidence: request.subtitleEvidence } : {})
   });
@@ -1374,12 +1643,12 @@ function dialoguePromptVersion(request: AnalyzeEpisodeRequest, translationRequir
   return base;
 }
 
-function registryFingerprint(registry: CharacterRegistry) {
+function registryFingerprint(registry: CharacterRegistry, episodeId: string) {
   return {
     schemaVersion: registry.schemaVersion,
     seriesId: registry.seriesId,
     seriesName: registry.seriesName,
-    characters: registry.characters
+    characters: promptCharacters(registry.characters, episodeId)
   };
 }
 
@@ -1427,7 +1696,8 @@ function validateDialogueAnalysis(
   value: unknown,
   request: AnalyzeEpisodeRequest,
   registry: CharacterRegistry,
-  allowCachedInternal = false
+  allowCachedInternal = false,
+  aliases: ReadonlyMap<string, string> = new Map()
 ): {
   analysis: EpisodeDialogueAnalysis;
   missingLineCount: number;
@@ -1449,7 +1719,7 @@ function validateDialogueAnalysis(
     throw new Error('Dialogue Structured Output enthält redundante Metadaten.');
   }
   const knownLineIds = new Set(request.lines.map((line) => line.id));
-  const characterIds = new Set(registry.characters.map((character) => character.characterId));
+  const characterIds = new Set(promptCharacters(registry.characters, request.context.episodeId).map((character) => character.characterId));
   const lineIds = new Set<string>();
   const linesById = new Map<string, EpisodeDialogueAnalysis['lines'][number]>();
   let unknownSpeakerCount = 0;
@@ -1461,6 +1731,9 @@ function validateDialogueAnalysis(
     );
     if (!line || !knownLineIds.has(line.lineId) || lineIds.has(line.lineId)) {
       throw new Error('Dialogue Structured Output enthält eine unbekannte oder doppelte Line-ID.');
+    }
+    if (line.speakerId && !characterIds.has(line.speakerId)) {
+      line.speakerId = resolveCharacterId(registry, aliases.get(line.speakerId) ?? line.speakerId);
     }
     if (isMissingLineSpeaker(line.speakerId, characterIds)) {
       // A model may still emit a plausible character that the preceding
@@ -1645,25 +1918,6 @@ function repairInconsistentSpeechGroups(lines: EpisodeDialogueAnalysis['lines'][
   return inconsistentGroups.size;
 }
 
-function mergeRegistry(
-  current: CharacterRegistry,
-  incoming: CharacterAnalysis[],
-  seriesName: string
-): { registry: CharacterRegistry; aliases: Map<string, string> } {
-  const byId = new Map(current.characters.map((character) => [character.characterId, character]));
-  for (const character of incoming) {
-    const prior = byId.get(character.characterId);
-    byId.set(character.characterId, prior ? mergeCharacter(prior, character) : character);
-  }
-  return normalizeRegistry({
-    schemaVersion: CHARACTER_REGISTRY_SCHEMA_VERSION,
-    seriesId: current.seriesId,
-    seriesName,
-    characters: [...byId.values()],
-    updatedAt: new Date().toISOString()
-  });
-}
-
 function remapIdentificationCharacterIds(
   identification: EpisodeIdentification,
   aliases: ReadonlyMap<string, string>,
@@ -1673,75 +1927,48 @@ function remapIdentificationCharacterIds(
   const characters = new Map<string, CharacterAnalysis>();
   for (const character of identification.characters) {
     const characterId = aliases.get(character.characterId) ?? character.characterId;
-    const stable = registryById.get(characterId) ?? { ...character, characterId };
-    characters.set(characterId, stable);
+    const stable = registryById.get(characterId);
+    if (aliases.has(character.characterId) && stable) characters.set(characterId, stable);
   }
   return { ...identification, characters: [...characters.values()] };
 }
 
-function normalizeRegistry(
-  registry: CharacterRegistry
-): { registry: CharacterRegistry; aliases: Map<string, string>; changed: boolean } {
-  const aliases = new Map<string, string>();
-  const characters: CharacterAnalysis[] = [];
-  const keys = new Map<string, string>();
-  let changed = registry.schemaVersion !== CHARACTER_REGISTRY_SCHEMA_VERSION;
-  for (const rawCharacter of Array.isArray(registry.characters) ? registry.characters : []) {
-    const character = sanitizeCharacter(rawCharacter, true);
-    if (!character) {
-      changed = true;
-      continue;
+function changedAudioLines(before: EpisodeSpeakerAnalysis, after: EpisodeSpeakerAnalysis): Set<string> {
+  const priorLines = new Map(before.lines.map((line) => [line.lineId, line]));
+  const beforeVoices = new Map(before.characters.map((entry) => [entry.characterId, JSON.stringify(entry.voiceProfile)]));
+  const afterVoices = new Map(after.characters.map((entry) => [entry.characterId, JSON.stringify(entry.voiceProfile)]));
+  const changed = new Set(before.lines.map((line) => line.lineId));
+  for (const line of after.lines) {
+    if (JSON.stringify(priorLines.get(line.lineId)) === JSON.stringify(line)
+      && (line.speakerId === null || beforeVoices.get(line.speakerId) === afterVoices.get(line.speakerId))) {
+      changed.delete(line.lineId);
+    } else {
+      changed.add(line.lineId);
     }
-    if (JSON.stringify(character) !== JSON.stringify(rawCharacter)) changed = true;
-    const identityKeys = characterIdentityKeys(character);
-    const existingId = identityKeys.map((key) => keys.get(key)).find(Boolean);
-    if (!existingId) {
-      characters.push(character);
-      for (const key of identityKeys) keys.set(key, character.characterId);
-      continue;
-    }
-    aliases.set(character.characterId, existingId);
-    changed = true;
-    const index = characters.findIndex((entry) => entry.characterId === existingId);
-    if (index >= 0) characters[index] = mergeCharacter(characters[index]!, character);
   }
-  return {
-    registry: {
-      schemaVersion: CHARACTER_REGISTRY_SCHEMA_VERSION,
-      seriesId: registry.seriesId,
-      seriesName: registry.seriesName,
-      characters,
-      updatedAt: changed ? new Date().toISOString() : registry.updatedAt
-    },
-    aliases,
-    changed
-  };
+  const groups = new Set([...before.lines, ...after.lines]
+    .filter((line) => changed.has(line.lineId) && line.speechGroupId)
+    .map((line) => line.speechGroupId));
+  for (const line of [...before.lines, ...after.lines]) {
+    if (groups.has(line.speechGroupId)) changed.add(line.lineId);
+  }
+  return changed;
 }
 
-function mergeCharacter(existing: CharacterAnalysis, incoming: CharacterAnalysis): CharacterAnalysis {
-  return {
-    ...existing,
-    canonicalName: existing.canonicalName ?? incoming.canonicalName,
-    aliases: [...new Set([...existing.aliases, ...incoming.aliases])]
-  };
+function resolveCharacterId(registry: CharacterRegistry, id: string | null): string | null {
+  for (const change of registry.identityChanges ?? []) {
+    if (change.kind === 'merge' && change.fromId === id) id = change.toId;
+  }
+  return id;
 }
 
-function characterIdentityKeys(character: CharacterAnalysis): string[] {
-  const values = [character.canonicalName, ...character.aliases]
-    .filter((value): value is string => Boolean(value?.trim()));
-  const keys = values.flatMap((value) => {
-    const normalized = identityKey(value);
-    const words = value.split(/\s+/).map(identityKey).filter((word) => word.length >= 4);
-    return [normalized, ...words];
-  });
-  return keys.filter((value, index) => value.length >= 3 && keys.indexOf(value) === index);
+function isSpeakingLine(line: EpisodeSpeakerAnalysis['lines'][number]): boolean {
+  return line.type === 'dialogue' || line.type === 'narration' || line.type === 'unknown';
 }
 
-function identityKey(value: string): string {
-  return value.normalize('NFKD')
-    .toLowerCase()
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '');
+function canAssignSpeaker(character: CharacterAnalysis, episodeId: string): boolean {
+  return character.identity?.speaking !== 'non-speaking'
+    && (character.identity?.kind !== 'provisional' || !character.identity.episodeId || character.identity.episodeId === episodeId);
 }
 
 function emptyRegistry(seriesId: string, seriesName: string): CharacterRegistry {
@@ -1920,9 +2147,22 @@ async function fileExists(filePath: string): Promise<boolean> {
   }
 }
 
-async function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
+async function readOptionalText(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function atomicWriteJson(filePath: string, value: unknown): Promise<void> {
+  return atomicWriteText(filePath, JSON.stringify(value, null, 2));
+}
+
+async function atomicWriteText(filePath: string, contents: string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   const temporaryPath = filePath + '.' + process.pid + '.tmp';
-  await writeFile(temporaryPath, JSON.stringify(value, null, 2), 'utf8');
+  await writeFile(temporaryPath, contents, 'utf8');
   await rename(temporaryPath, filePath);
 }

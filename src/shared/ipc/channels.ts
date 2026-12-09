@@ -7,7 +7,7 @@ import type {
   BrowserBridgeSubtitlePayload
 } from '../models/browserBridge';
 import type { AnalyzeEpisodeRequest, AnalyzeEpisodeResult, EpisodeAnalysisProgress, OpenAiTokenPolicy, OpenAiTokenUsage, PreparedAudioPayload, QwenSettings } from '../models/episodePreparation';
-import type { CharacterAnalysis, CharacterRegistry, EpisodeAudioManifest, EpisodeSpeakerAnalysis } from '../models/episodePreparation';
+import type { CharacterAnalysis, CharacterIdentityEdit, CharacterRegistry, EpisodeAudioManifest, EpisodeSpeakerAnalysis } from '../models/episodePreparation';
 import type { EnqueueEpisodeRequest, EnqueueEpisodeResult, EpisodePipeline, EpisodePipelineUpdate, EpisodeQueueEntry, EpisodeQueueItem, EpisodeQueueUpdate } from '../models/episodeQueue';
 
 export interface RuntimeStatus {
@@ -162,6 +162,14 @@ export interface IpcInvokeMap {
   'episode:get-characters': {
     args: [seriesId: string];
     result: CharacterRegistry | null;
+  };
+  'episode:edit-character-identity': {
+    args: [seriesId: string, edit: CharacterIdentityEdit];
+    result: CharacterRegistry;
+  };
+  'episode-queue:reanalyze-identity': {
+    args: [id: string];
+    result: void;
   };
   'episode:update-line-speaker': {
     args: [seriesId: string, episodeId: string, analysisHash: string, lineId: string, speakerId: string | null];

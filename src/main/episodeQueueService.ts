@@ -15,6 +15,7 @@ import type {
 } from '../shared/models/episodeQueue';
 import type { BrowserBridgeSubtitlePayload, BrowserBridgeSubtitleTrack } from '../shared/models/browserBridge';
 import { EPISODE_ANALYSIS_SCHEMA_VERSION } from '../shared/models/episodePreparation';
+import type { EpisodeSpeakerAnalysis } from '../shared/models/episodePreparation';
 import { normalizeSubtitleLanguage } from '../shared/subtitles/language';
 import { hasExplicitAssSpeakerName } from '../shared/subtitles/assParser';
 
@@ -85,6 +86,57 @@ export class EpisodeQueueService {
       const queue = await this.readQueue();
       if (repairDuplicateEpisodeMetadata(queue.items)) await this.writeQueue(queue);
       return structuredClone(queue.items);
+    });
+  }
+
+  async syncCharacterAnalyses<T = void>(
+    readAnalysis: (seriesId: string, episodeId: string, hash: string) => Promise<EpisodeSpeakerAnalysis | null>,
+    seriesId: string | null,
+    edit: () => Promise<T>
+  ): Promise<T> {
+    return this.exclusive(async () => {
+      const queue = await this.readQueue();
+      const result = await edit();
+      let changed = false;
+      for (const item of queue.items) {
+        if ((seriesId && item.seriesId !== seriesId) || !item.analysis || !item.analysisHash) continue;
+        const analysis = await readAnalysis(item.seriesId, item.episodeId, item.analysisHash);
+        if (!analysis || JSON.stringify(analysis) === JSON.stringify(item.analysis)) continue;
+        const now = new Date().toISOString();
+        if (analysis.identityAudioRevision !== item.analysis.identityAudioRevision) {
+          for (const engine of ['qwen', 'supertonic'] as const) {
+            if (item.pipelines[engine].state !== 'disabled') item.pipelines[engine] = createPipelineStatus(now);
+          }
+          item.preparationStatus = null;
+          item.status = deriveQueueStatus(item);
+          item.error = null;
+        }
+        item.analysis = analysis;
+        item.updatedAt = now;
+        changed = true;
+      }
+      if (changed) await this.writeQueue(queue);
+      return result;
+    });
+  }
+
+  async reanalyzeIdentity(id: string): Promise<void> {
+    await this.exclusive(async () => {
+      const queue = await this.readQueue();
+      const item = queue.items.find((candidate) => candidate.id === id);
+      if (!item || !item.analysisHash) throw new Error('Die gespeicherte Analyse fehlt.');
+      if (!item.analysis && item.pipelines.analysis.state !== 'failed') return;
+      const now = new Date().toISOString();
+      item.analysis = null;
+      item.analysisResponseJson = null;
+      item.pipelines = createPipelineStatuses(now);
+      item.preparationStatus = null;
+      item.status = 'waiting';
+      item.error = null;
+      item.progress = 0;
+      item.processedSubtitles = 0;
+      item.updatedAt = now;
+      await this.writeQueue(queue);
     });
   }
 

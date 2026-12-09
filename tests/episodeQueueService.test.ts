@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EpisodeQueueService } from '../src/main/episodeQueueService';
 import type { EnqueueEpisodeRequest } from '../src/shared/models/episodeQueue';
 import type { EpisodePreparationStatus } from '../src/shared/models/episodePreparation';
+import { EPISODE_ANALYSIS_SCHEMA_VERSION } from '../src/shared/models/episodePreparation';
 
 const temporaryPaths: string[] = [];
 
@@ -76,6 +77,31 @@ function runningPreparation(): EpisodePreparationStatus {
 }
 
 describe('EpisodeQueueService', () => {
+  it('updates corrected analysis snapshots and rejects stale audio jobs before targeted reanalysis', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-identity-queue-'));
+    temporaryPaths.push(root);
+    const service = new EpisodeQueueService(root);
+    const { item } = await service.enqueue(request('identity'));
+    const analysisHash = 'a'.repeat(64);
+    const analysis = {
+      schemaVersion: EPISODE_ANALYSIS_SCHEMA_VERSION, seriesId: item.seriesId, episodeId: item.episodeId,
+      episodeInfo: { animeTitle: item.animeName, episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle },
+      characters: [], lines: []
+    };
+    await service.update(item.id, { analysis, analysisHash });
+    await service.initialize();
+    expect(await service.claimNextPipeline('qwen', 'old-job')).not.toBeNull();
+    await service.syncCharacterAnalyses(async () => ({ ...analysis, identityAudioRevision: 'manual-edit' }), item.seriesId, async () => {});
+    const staleWrite = vi.fn(async () => true);
+    expect(await service.commitPipelineResult(item.id, 'qwen', 'old-job', staleWrite)).toBeNull();
+    expect(staleWrite).not.toHaveBeenCalled();
+    expect((await service.get(item.id))?.item).toMatchObject({
+      analysis: { identityAudioRevision: 'manual-edit' }, pipelines: { qwen: { state: 'not_started' } }
+    });
+    await service.reanalyzeIdentity(item.id);
+    expect((await service.claimNextPipeline('analysis', 'new-job'))?.item).toMatchObject({ analysis: null, analysisHash });
+  });
+
   it('persists every ASS language and exposes compact name metadata', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-multilingual-queue-'));
     temporaryPaths.push(root);

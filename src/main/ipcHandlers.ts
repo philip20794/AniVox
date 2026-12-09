@@ -80,11 +80,24 @@ export function registerIpcHandlers(
   handle('episode:cancel-analysis', (seriesId, episodeId) => episodeAnalysisService.cancelEpisode(seriesId, episodeId));
   handle('episode:get-token-usage', (policy) => episodeAnalysisService.getTokenUsage(policy));
   handle('episode:read-audio', (cacheKey) => episodeAnalysisService.readAudio(cacheKey));
-  handle('episode:update-character', (seriesId, character) => episodeAnalysisService.updateCharacter(seriesId, character));
+  const syncCharacterAnalyses = <T>(seriesId: string, edit: () => Promise<T>) =>
+    episodeQueueService.syncCharacterAnalyses(episodeAnalysisService.getStoredAnalysis.bind(episodeAnalysisService), seriesId, edit);
+  handle('episode:update-character', (seriesId, character) =>
+    syncCharacterAnalyses(seriesId, () => episodeAnalysisService.updateCharacter(seriesId, character)));
+  handle('episode:edit-character-identity', (seriesId, edit) =>
+    syncCharacterAnalyses(seriesId, () => episodeAnalysisService.editCharacterIdentity(seriesId, edit)));
   handle('episode:get-characters', (seriesId) => episodeAnalysisService.getCharacterRegistry(seriesId));
   handle('episode:update-line-speaker', (seriesId, episodeId, analysisHash, lineId, speakerId) =>
-    episodeAnalysisService.updateLineSpeaker(seriesId, episodeId, analysisHash, lineId, speakerId)
-  );
+    syncCharacterAnalyses(seriesId, () => episodeAnalysisService.updateLineSpeaker(seriesId, episodeId, analysisHash, lineId, speakerId)));
+  handle('episode-queue:reanalyze-identity', async (id) => {
+    const entry = await episodeQueueService.get(id);
+    if (!entry) throw new Error('Die Folge wurde nicht gefunden.');
+    const registry = await episodeAnalysisService.getCharacterRegistry(entry.item.seriesId);
+    if (!registry?.legacyReview?.episodeIds.includes(entry.item.episodeId)) {
+      throw new Error('Die Folge ist nicht zur erneuten Charakteranalyse markiert.');
+    }
+    await episodeQueueService.reanalyzeIdentity(id);
+  });
   handle('episode:load-audio-manifest', (seriesId, episodeId, analysisHash) =>
     episodeAnalysisService.loadAudioManifest(seriesId, episodeId, analysisHash)
   );

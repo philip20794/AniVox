@@ -41,7 +41,7 @@ describe('BrowserBridgeServer', () => {
         }
       }
     } as unknown as BrowserWindow;
-    const persistSubtitles = vi.fn(async (_payload: BrowserBridgeSubtitlePayload) => undefined);
+    const persistSubtitles = vi.fn<(payload: BrowserBridgeSubtitlePayload) => Promise<void>>(async () => undefined);
     server = new BrowserBridgeServer(() => window, 0, persistSubtitles);
     const status = await server.start();
     socket = await openSocket(status.port);

@@ -29,6 +29,8 @@ const validInvokeChannels = new Set<IpcInvokeChannel>([
   'episode:read-audio',
   'episode:update-character',
   'episode:get-characters',
+  'episode:edit-character-identity',
+  'episode-queue:reanalyze-identity',
   'episode:update-line-speaker',
   'episode:load-audio-manifest',
   'episode:save-audio-manifest',

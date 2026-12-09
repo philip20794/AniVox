@@ -19,6 +19,7 @@ import type {
   CharacterAnalysis
 } from '../src/shared/models/episodePreparation';
 import {
+  CHARACTER_REGISTRY_SCHEMA_VERSION,
   EPISODE_AUDIO_MANIFEST_SCHEMA_VERSION,
   EPISODE_ANALYSIS_SCHEMA_VERSION,
   createEpisodeDialogueLines,
@@ -330,7 +331,7 @@ describe('two-phase OpenAI episode analysis', () => {
       }]
     };
     let call = 0;
-    const create = vi.fn(async (_params: Record<string, unknown>) => ({
+    const create = vi.fn<(params: Record<string, unknown>) => Promise<{ output_text: string }>>(async () => ({
       output_text: JSON.stringify(call++ === 0 ? characterResponse(input) : dialogueResponse(input))
     }));
     const service = new EpisodeAnalysisService(root, { create });
@@ -677,6 +678,190 @@ describe('two-phase OpenAI episode analysis', () => {
     const retry = await service.analyze(input);
     expect(retry.analysis).not.toBeNull();
     expect(create).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('character identity and registry migration', () => {
+  async function fixture(episodeId?: string) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-identity-'));
+    temporaryPaths.push(root);
+    const input = request(episodeId);
+    const seriesDir = path.join(root, 'data', 'series', input.context.seriesId);
+    const named = (characterId: string, canonicalName: string, aliases: string[] = []): CharacterAnalysis => ({
+      ...characterResponse(input, characterId).characters[0]!, canonicalName, aliases
+    });
+    return { root, input, seriesDir, named };
+  }
+
+  it('keeps full names, directions, numbered roles and generic aliases distinct', async () => {
+    const { root, input, named } = await fixture();
+    const warriors = [named('char_warrior_1', 'Warrior 1'), named('char_warrior_2', 'Warrior 2')];
+    const characters = [
+      ...warriors, named('char_left', 'Black Left', ['Black']), named('char_right', 'Black Right', ['Black']),
+      named('char_father', 'Father'), named('char_son', 'Son'), named('char_aisas', 'Aisas', ['Father', 'Son'])
+    ];
+    const dialogue = dialogueResponse(input, 'char_warrior_1');
+    dialogue.lines[1]!.speakerId = 'char_warrior_2';
+    const unnamed = { ...named('char_unknown', 'Unknown'), canonicalName: null };
+    const service = new EpisodeAnalysisService(root, {
+      create: twoPhaseApi(input, { characters: [...characters, unnamed] }, dialogue)
+    });
+    const first = await service.analyze(input);
+    expect(first.registry.characters.map((entry) => entry.canonicalName)).toEqual(characters.map((entry) => entry.canonicalName));
+    const firstWarriorIds = first.analysis?.lines.map((line) => line.speakerId);
+    expect(new Set(firstWarriorIds).size).toBe(2);
+    expect(firstWarriorIds).not.toContain(null);
+    expect(first.registry.mergeProposals).toEqual([]);
+    expect((await service.analyze(input)).analysis?.lines.map((line) => line.speakerId)).toEqual(firstWarriorIds);
+
+    const next = request('episode-2');
+    const api = twoPhaseApi(next, { characters: warriors }, dialogueResponse(next, 'char_warrior_1'));
+    const second = await new EpisodeAnalysisService(root, { create: api }).analyze(next);
+    expect(second.analysis?.lines[0]?.speakerId).not.toBe(firstWarriorIds?.[0]);
+    expect(second.registry.characters.filter((entry) => entry.identity?.episodeId === next.context.episodeId)).toHaveLength(2);
+    const prompt = JSON.parse(String(api.mock.calls[0]?.[0].input)) as { knownCharacters: CharacterAnalysis[] };
+    expect(prompt.knownCharacters.map((entry) => entry.canonicalName)).toEqual(['Black Left', 'Black Right', 'Aisas']);
+    expect(prompt.knownCharacters.find((entry) => entry.characterId === 'char_aisas')?.aliases).toEqual([]);
+  });
+
+  it.each([['Ruche', 'Luce'], ['Elymas', 'Lord-Elymas']])('uses a confirmed %s / %s alias and preserves the manual voice', async (name, alias) => {
+    const { root, input, named } = await fixture();
+    const source = named('char_original', name, [alias]);
+    const service = new EpisodeAnalysisService(root, {
+      create: twoPhaseApi(input, { characters: [source] }, dialogueResponse(input, source.characterId))
+    });
+    await service.analyze(input);
+    const voiceProfile = { ...source.voiceProfile, voiceDescription: 'Manually selected voice.' };
+    await service.updateCharacter(input.context.seriesId, { ...source, voiceProfile });
+    await service.editCharacterIdentity(input.context.seriesId, { kind: 'confirm-alias', characterId: source.characterId, name: alias });
+    const next = request('episode-2');
+    const variant = named('char_variant', alias);
+    const second = await new EpisodeAnalysisService(root, {
+      create: twoPhaseApi(next, { characters: [variant] }, dialogueResponse(next, variant.characterId))
+    }).analyze(next);
+    expect(second.analysis?.lines[0]?.speakerId).toBe(source.characterId);
+    expect(second.registry.characters).toMatchObject([{ characterId: source.characterId, voiceProfile, identity: { voiceLocked: true } }]);
+  });
+
+  it('keeps localized subtitle evidence proposed until a manual merge chooses the target voice', async () => {
+    const { root, input, named } = await fixture();
+    input.subtitleEvidence = {
+      mode: 'speaker-names', availableLanguages: ['en-US'],
+      speakerNameHints: [{ startMs: 1000, endMs: 2400, lineIds: [input.lines[0]!.id], names: [{ name: 'Luce', language: 'en-US' }] }]
+    };
+    const characters = [
+      named('char_luce', 'Luce'),
+      { ...named('char_ruche', 'Ruche', ['Luce']), voiceProfile: { ...named('char_ruche', 'Ruche').voiceProfile, voiceDescription: 'Ruche voice.' } }
+    ];
+    const create = vi.fn(async (params: Record<string, unknown>) => ({
+      output_text: JSON.stringify(String(params.instructions).startsWith(CHARACTER_IDENTIFICATION_SYSTEM_PROMPT)
+        ? { characters } : dialogueResponse(input, 'char_ruche'))
+    }));
+    const service = new EpisodeAnalysisService(root, { create });
+    const result = await service.analyze(input);
+    expect(result.registry.characters).toHaveLength(2);
+    expect(result.registry.characters[1]?.identity?.aliases).toContainEqual(expect.objectContaining({
+      name: 'Luce', source: 'subtitle', language: 'en-US', episodeId: input.context.episodeId, status: 'proposed'
+    }));
+    expect(result.registry.mergeProposals).toEqual([{ fromId: 'char_ruche', toId: 'char_luce', name: 'Luce' }]);
+    const registry = await service.editCharacterIdentity(input.context.seriesId, { kind: 'merge', fromId: 'char_ruche', toId: 'char_luce' });
+    expect(registry.characters).toMatchObject([{ characterId: 'char_luce', voiceProfile: characters[0]!.voiceProfile }]);
+    expect(registry.identityChanges?.[0]).toMatchObject({ fromId: 'char_ruche', toId: 'char_luce', source: { voiceProfile: characters[1]!.voiceProfile } });
+    expect((await service.getStoredAnalysis(input.context.seriesId, input.context.episodeId, result.analysisHash))
+      ?.lines.map((line) => line.speakerId)).toEqual(['char_luce', 'char_luce']);
+    expect((await service.analyze(input)).analysis?.lines.map((line) => line.speakerId)).toEqual(['char_luce', 'char_luce']);
+  });
+
+  it('backs up v3 verbatim, flags only affected episodes and migrates a restored backup identically', async () => {
+    const { root, input, seriesDir, named } = await fixture();
+    const { seriesId, seriesName, episodeId } = input.context;
+    const characters = [
+      named('char_aisas', 'Aisas', ['Father', 'Son', 'Purple Clothes Man']),
+      named('char_warrior_1', 'Warrior 1', ['Warrior 2']),
+      named('char_left', 'Black Left', ['Black Right']),
+      named('char_aki', 'Aki')
+    ];
+    const service = new EpisodeAnalysisService(root, { create: twoPhaseApi(input, { characters: [] }, dialogueResponse(input, 'char_aisas')) });
+    const episodes = path.join(seriesDir, 'episodes');
+    await mkdir(episodes, { recursive: true });
+    const registryFile = path.join(seriesDir, 'characters.json');
+    const backupFile = path.join(seriesDir, 'characters.pre-v4.json');
+    const original = JSON.stringify({ schemaVersion: 3, seriesId, seriesName, characters, updatedAt: new Date(0).toISOString() }, null, 2) + '\n';
+    await writeFile(registryFile, original);
+    const legacy = (id: string, speakerId: string) => ({
+      schemaVersion: EPISODE_ANALYSIS_SCHEMA_VERSION, seriesId, episodeId: id,
+      characters: characters.filter((entry) => entry.characterId === speakerId),
+      lines: input.lines.map((line) => ({
+        lineId: line.id, speakerId, type: 'dialogue', speechGroupId: 'group_line_000001',
+        performance: { emotion: line.id === 'line_000001' ? 'neutral' : 'happy', intensity: line.id === 'line_000001' ? 0.2 : 0.4,
+          pace: 'normal', volume: 'normal' }
+      }))
+    });
+    const affectedHash = 'a'.repeat(64);
+    const affectedFile = path.join(episodes, episodeId + '-' + affectedHash + '.json');
+    await writeFile(affectedFile, JSON.stringify(legacy(episodeId, 'char_aisas')));
+    await writeFile(path.join(episodes, 'episode-2-' + 'b'.repeat(64) + '.json'), JSON.stringify(legacy('episode-2', 'char_aki')));
+    const first = await service.getCharacterRegistry(seriesId);
+    expect(first).toMatchObject({ schemaVersion: CHARACTER_REGISTRY_SCHEMA_VERSION, characters,
+      legacyReview: { characterIds: ['char_aisas', 'char_warrior_1', 'char_left'], episodeIds: [episodeId] } });
+    const persisted = await readFile(registryFile, 'utf8');
+    expect(await service.getCharacterRegistry(seriesId)).toEqual(first);
+    expect(await readFile(registryFile, 'utf8')).toBe(persisted);
+    expect(await readFile(backupFile, 'utf8')).toBe(original);
+    await writeFile(registryFile, await readFile(backupFile));
+    const restored = await service.getCharacterRegistry(seriesId);
+    expect(restored).toMatchObject({ characters: first!.characters, legacyReview: first!.legacyReview });
+    expect(await readFile(backupFile, 'utf8')).toBe(original);
+    expect(await readFile(affectedFile, 'utf8')).toBe(JSON.stringify(legacy(episodeId, 'char_aisas')));
+    const cacheKey = 'c'.repeat(64);
+    const cacheDir = path.join(root, 'data', 'tts-cache');
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(path.join(cacheDir, cacheKey + '.wav'), 'wav');
+    await service.updateAudioManifestLine(seriesId, episodeId, affectedHash, input.lines[0]!.id, 'qwen', {
+      cacheKey, engine: 'qwen', voiceId: 'voice', speakerId: 'char_aisas', sampleRate: 24000,
+      durationMs: 100, generationMs: 40, fromCache: false, timingWarning: null
+    });
+    const rerun = await service.analyze({ ...input, previousIdentityAnalysisHash: affectedHash });
+    expect(rerun.analysis).not.toBeNull();
+    expect(rerun.registry.legacyReview?.episodeIds).toEqual([]);
+    expect((await service.loadAudioManifest(seriesId, episodeId, rerun.analysisHash))?.lines[0]?.qwen?.cacheKey).toBe(cacheKey);
+  });
+
+  it('persists a split and manual line correction without discarding unrelated audio', async () => {
+    const { root, input } = await fixture();
+    const { seriesId, episodeId } = input.context;
+    const dialogue = dialogueResponse(input);
+    dialogue.lines.forEach((line) => { line.speechGroupId = null; });
+    const create = twoPhaseApi(input, characterResponse(input), dialogue);
+    const service = new EpisodeAnalysisService(root, { create });
+    const { analysisHash } = await service.analyze(input);
+    const lineId = input.lines[0]!.id;
+    const otherLineId = input.lines[1]!.id;
+    const cacheDir = path.join(root, 'data', 'tts-cache');
+    await mkdir(cacheDir, { recursive: true });
+    for (const [id, cacheKey] of [[lineId, 'a'.repeat(64)], [otherLineId, 'b'.repeat(64)]] as const) {
+      await writeFile(path.join(cacheDir, cacheKey + '.wav'), 'wav');
+      await service.updateAudioManifestLine(seriesId, episodeId, analysisHash, id, 'qwen', {
+        cacheKey, engine: 'qwen', voiceId: 'voice', speakerId: 'char_aki', sampleRate: 24000,
+        durationMs: 100, generationMs: 40, fromCache: false, timingWarning: null
+      });
+    }
+    const registry = await service.editCharacterIdentity(seriesId, {
+      kind: 'split', fromId: 'char_aki', name: 'Ami', episodeId, analysisHash, lineId
+    });
+    const newId = registry.identityChanges?.[0]?.toId ?? '';
+    expect(newId).toMatch(/^char_/);
+    expect((await service.getStoredAnalysis(seriesId, episodeId, analysisHash))?.lines.map((line) => line.speakerId))
+      .toEqual([newId, 'char_aki']);
+    const manifest = await service.loadAudioManifest(seriesId, episodeId, analysisHash);
+    expect(manifest?.lines.map((line) => line.lineId)).toEqual([otherLineId]);
+    expect(await readFile(path.join(cacheDir, 'b'.repeat(64) + '.wav'), 'utf8')).toBe('wav');
+    const restarted = new EpisodeAnalysisService(root, { create });
+    expect((await restarted.analyze(input)).analysis?.lines[0]?.speakerId).toBe(newId);
+    await restarted.updateLineSpeaker(seriesId, episodeId, analysisHash, lineId, null);
+    expect((await restarted.analyze(input)).analysis?.lines[0]?.speakerId).toBeNull();
+    await restarted.editCharacterIdentity(seriesId, { kind: 'set-speaking', characterId: 'char_aki', speaking: 'non-speaking' });
+    expect((await restarted.analyze(input)).analysis?.lines.every((line) => line.speakerId === null)).toBe(true);
   });
 });
 

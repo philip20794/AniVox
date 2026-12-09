@@ -5,11 +5,11 @@ Ausgangscommit: a1da2dac21ddfd1be538574c9aa40452b7be955c
 
 ## Fortschritt (verbindlicher Tracker)
 
-**Implementierung: 0 von 6 Paketen abgeschlossen (0 %).** Konzept und Plan sind erstellt; die Softwareänderungen sind noch nicht begonnen. Prozentwert = abgeschlossene Pakete / 6, kein Aufwandsschätzer.
+**Implementierung: 1 von 6 Paketen abgeschlossen (17 %).** Prozentwert = abgeschlossene Pakete / 6, gerundet, kein Aufwandsschätzer.
 
 | Paket | Umfang | Status | Abhängigkeit | Abschlussbeleg |
 | --- | --- | --- | --- | --- |
-| AP1 | Sichere Charakteridentität und Migration | Offen | – | – |
+| AP1 | Sichere Charakteridentität und Migration | Abgeschlossen | – | [AP1-Abnahme](#ap1-abnahme-und-wiederherstellung), 144 Node-Tests |
 | AP2 | Mehrsprachige Evidenz und Sprecheranalyse | Offen | AP1 | – |
 | AP3 | Externe Charakterrecherche und Gedächtnis | Offen | AP1 | – |
 | AP4 | Mehrstufige KI-Kontrolle und Mehrfachsprecher | Offen | AP2, AP3-Schnittstelle | – |
@@ -31,16 +31,23 @@ Statuswerte: Offen / In Arbeit / Blockiert / In Abnahme / Abgeschlossen. AP3 kan
 
 **Ziel:** Registry-Verschmutzung an der Quelle verhindern, alte Daten kontrolliert reparieren und IDs stabil halten.
 
-- [ ] Baseline der derzeitigen Merge-Logik und Fixtures für problematische Namen erfassen.
-- [ ] Wortbestandteil-Merges in characterIdentityKeys/normalizeRegistry ersetzen; sichere vollständige Namensvarianten, generische Rollen, nummerierte Nebenfiguren und sprachliche Aliasse unterscheiden.
-- [ ] Evidenzbasierte Alias-/Identitätsdaten, provisorische Figuren und nichtsprechende Entitäten modellieren; bestätigte und vorgeschlagene Merges trennen.
-- [ ] Versionsmigration mit Sicherung, nachvollziehbarem Remapping und manuellen Merge-/Split-/Korrekturmöglichkeiten implementieren. Unauflösbare historische Vermischungen zur erneuten Analyse markieren.
-- [ ] Registry-, Analyse- und Audio-Cache-Beziehungen bei Korrekturen berücksichtigen; manuelle Stimmen und unbetroffene Assets erhalten.
-- [ ] Tests, Dokumentation und Abnahme durchführen.
+- [x] Baseline der derzeitigen Merge-Logik und Fixtures für problematische Namen erfassen.
+- [x] Wortbestandteil-Merges in characterIdentityKeys/normalizeRegistry ersetzen; sichere vollständige Namensvarianten, generische Rollen, nummerierte Nebenfiguren und sprachliche Aliasse unterscheiden.
+- [x] Evidenzbasierte Alias-/Identitätsdaten, provisorische Figuren und nichtsprechende Entitäten modellieren; bestätigte und vorgeschlagene Merges trennen.
+- [x] Versionsmigration mit Sicherung, nachvollziehbarem Remapping und manuellen Merge-/Split-/Korrekturmöglichkeiten implementieren. Unauflösbare historische Vermischungen zur erneuten Analyse markieren.
+- [x] Registry-, Analyse- und Audio-Cache-Beziehungen bei Korrekturen berücksichtigen; manuelle Stimmen und unbetroffene Assets erhalten.
+- [x] Tests, Dokumentation und Abnahme durchführen.
 
 **Einstieg:** src/main/episodeAnalysisService.ts (normalizeRegistry, mergeRegistry, mergeCharacter, characterIdentityKeys), src/shared/models/episodePreparation.ts, tests/episodePreparation.test.ts, Persistenz-/Registry-UI.
 
 **Abnahme:** Warrior 1/2, Black Left/Right und Father/Son bleiben getrennt; bestätigte Ruche/Luce- oder Elymas/Lord-Elymas-Varianten bleiben stabil; generische Aliasse lösen keinen globalen Merge aus. Migration ist wiederholbar, verlustarme Sicherung und Wiederherstellung sind getestet. Keine stillen Voice-Änderungen.
+
+### AP1-Abnahme und Wiederherstellung
+
+- Registry v4 verwendet eindeutige vollständige Namensschlüssel und bestätigte Aliasse. Rollen sind vom Serienabgleich ausgeschlossen. Unterscheidbare nummerierte Rollen behalten ihre ID innerhalb derselben Folge. ASS-Namensbelege bleiben mit Sprache, Folge und Zeilenreferenzen gespeichert. Figuren ohne belegte Sprechrolle bleiben als unbestätigt gekennzeichnet.
+- Unter **Charakterstimmen** lassen sich Aliasse bestätigen oder verwerfen, Figuren mit expliziter Wahl der Zielstimme zusammenführen, am aktuellen Untertitel abspalten und Zeilen neu zuordnen. Das lokale Registry-Protokoll bewahrt die Quell-ID samt alter Stimme. Vorhandene Stimmprofile werden beim automatischen Abgleich beibehalten. Bei einer Abspaltung startet die neue Figur mit einer Kopie der Ausgangsbeschreibung, die sich separat ändern lässt.
+- Beim ersten Laden sichert die App v1–v3 bytegenau in `data/series/<Serien-ID>/characters.pre-v4.json`. Verdächtige Alt-Aliasse werden zur Prüfung markiert. Zuordnungen ohne erhaltene Hinweise lassen sich aus der Registry allein nicht rekonstruieren. Betroffene gespeicherte Folgen erscheinen unter **Charakterstimmen** mit **Erneut analysieren**. Die App behält die bisherige Analyse und Audiodaten auf der Festplatte und übernimmt unveränderte Audioeinträge in die neue Analyse.
+- Zur Wiederherstellung der reinen Migration AniVox schließen, die aktuelle `characters.json` separat sichern und `characters.pre-v4.json` als `characters.json` zurückkopieren. Beim nächsten Laden wird erneut migriert. Für ein Zurücksetzen nach späteren manuellen Änderungen ist eine zusammengehörige Sicherung von Registry, Folgenanalysen und Queue nötig. Unterbrochene Korrekturen setzt die App anhand von `characters.pending.json` fort.
 
 ## AP2 – Mehrsprachige Evidenz und Sprecheranalyse
 
@@ -136,6 +143,8 @@ Bei Sidecar-Änderungen zusätzlich npm run test:python. Bei Integration npm run
 | Datum | Paket | Änderung / Ergebnis | Beleg / Nächster Schritt |
 | --- | --- | --- | --- |
 | 2026-12-09 | Planung | Ausgangscode gezielt gelesen, Zielkonzept und sechs Arbeitspakete definiert. Keine Laufzeittests und keine Softwareänderungen. | AP1 beginnen: Baseline und Merge-Regressionen. |
+| 2026-12-09 | AP1 | Baseline: Registry v3 verwendete ganze Namen und Namensbestandteile ab vier Zeichen gemeinsam als Schlüssel. Damit kollidierten `Warrior 1/2` über `warrior` und `Black Left/Right` über `black`. Rollenaliasse konnten `Father` und `Son` mit `Aisas` verbinden. Die Merge-Regel behielt jeweils die erste Stimme. | Synthetische Fixtures in `tests/episodePreparation.test.ts`; 32 bestehende Episodentests mit der neuen Implementierung vor Ergänzung der AP1-Tests bestanden. |
+| 2026-12-09 | AP1 | Registry v4, Migration und Wiederherstellung, manuelle Identitätskorrekturen samt Queue-/Audio-Abgleich und gezielte Neuanalyse abgenommen. | Commit `Implement episode analysis AP1 character identity`. Typecheck, 144 Node-Tests, Lint (0 Fehler, 398 Vue-Warnungen), Main- und Renderer-Build sowie Diff-Prüfung bestanden. Abnahme mit lokalen Fixtures und gemockten KI-Antworten. |
 
 ## Offene Entscheidungen vor Umsetzung
 

@@ -16,7 +16,7 @@ import {
   normalizeAudioDuckingVolumePercent,
   normalizeTtsTimingOffsetMs
 } from '@shared/models/profile';
-import type { ApparentAge, CharacterAnalysis, CharacterGender, EpisodeAudioManifest, EpisodeDialogueLine, EpisodePreparationStatus, EpisodeSpeakerAnalysis, LineAnalysis, OpenAiTokenUsage, PreparedAudioPayload, PrerenderLinePayload, VoicePitch } from '@shared/models/episodePreparation';
+import type { ApparentAge, CharacterAnalysis, CharacterGender, CharacterIdentityEdit, CharacterRegistry, EpisodeAudioManifest, EpisodeDialogueLine, EpisodePreparationStatus, EpisodeSpeakerAnalysis, LineAnalysis, OpenAiTokenUsage, PreparedAudioPayload, PrerenderLinePayload, VoicePitch } from '@shared/models/episodePreparation';
 import { createEpisodeDialogueLines, EPISODE_AUDIO_MANIFEST_SCHEMA_VERSION, resolveEpisodeLineSpeechText } from '@shared/models/episodePreparation';
 import type { EpisodePipeline, EpisodePipelineUpdate, EpisodeQueueEntry, EpisodeQueueItem, EpisodeQueueUpdate, EpisodeSubtitleTrackSummary } from '@shared/models/episodeQueue';
 import type {
@@ -182,6 +182,7 @@ interface AppStoreState {
   episodeQueueItems: EpisodeQueueItem[];
   activeQueueItemId: string | null;
   episodeCharacters: CharacterAnalysis[];
+  characterRegistry: CharacterRegistry | null;
   testingCharacterVoiceId: string | null;
   testingCharacterVoiceBySeries: Record<string, string | null>;
   animeEpisodeRuntime: Record<string, AnimeEpisodeRuntimeState>;
@@ -619,6 +620,7 @@ export const useAppStore = defineStore('app', {
     episodeQueueItems: [],
     activeQueueItemId: null,
     episodeCharacters: [],
+    characterRegistry: null,
     testingCharacterVoiceId: null,
     testingCharacterVoiceBySeries: {},
     animeEpisodeRuntime: {},
@@ -2511,6 +2513,7 @@ export const useAppStore = defineStore('app', {
           fileName
         },
         lines,
+        ...(!queueItem?.analysis && queueItem?.analysisHash ? { previousIdentityAnalysisHash: queueItem.analysisHash } : {}),
         subtitleLanguage: playback.subtitleLanguage,
         ...(subtitleEvidence ? { subtitleEvidence } : {}),
         model,
@@ -2612,6 +2615,7 @@ export const useAppStore = defineStore('app', {
       const analyses = new Map<string, LineAnalysis>();
       for (const analysis of result.analysis.lines) analyses.set(analysis.lineId, analysis);
       charactersForEpisode = result.analysis.characters;
+      if (this.activeProfile.seriesId === seriesId) this.characterRegistry = result.registry;
       this.setSeriesCharacters(seriesId, result.registry.characters);
       const characters = new Map(charactersForEpisode.map((character) => [character.characterId, character]));
       let preparationWarning = result.warning ?? result.error;
@@ -4090,10 +4094,12 @@ export const useAppStore = defineStore('app', {
     async loadActiveProfileCharacters(): Promise<void> {
       const seriesId = this.activeProfile.seriesId;
       if (!seriesId) {
+        this.characterRegistry = null;
         this.episodeCharacters = [];
         return;
       }
       const registry = await window.anivox.invoke('episode:get-characters', seriesId);
+      if (this.activeProfile.seriesId === seriesId) this.characterRegistry = registry;
       this.setSeriesCharacters(seriesId, registry?.characters ?? []);
     },
 
@@ -4370,25 +4376,53 @@ export const useAppStore = defineStore('app', {
       else this.setActiveSeriesPreparation(cancelled);
     },
 
-    async updateEpisodeCharacter(characterId: string, patch: { canonicalName?: string | null; voiceDescription?: string }): Promise<void> {
-      const episode = currentPreparedEpisode;
-      const character = this.episodeCharacters.find((entry) => entry.characterId === characterId);
-      if (!episode || !character) return;
+    async withCharacterCorrection(seriesId: string, edit: () => Promise<void>): Promise<void> {
+      if (episodeQueueWorkerPauseRequested) return;
       episodeQueueWorkerPauseRequested = true;
       try {
-        if (episodeQueueWorkerSeriesId === episode.seriesId) {
+        if (episodeQueueWorkerSeriesId === seriesId) {
           episodePreparationGeneration += 1;
+          if (episodeQueueWorkerEpisodeId) {
+            await window.anivox.invoke('episode:cancel-analysis', seriesId, episodeQueueWorkerEpisodeId);
+          }
           while (episodeQueueWorkerRunning) {
             await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
           }
         }
-        const qwenOwnsSeries = this.episodeQueueItems.find((item) => item.id === qwenWorkerItemId)?.seriesId === episode.seriesId;
-        const supertonicOwnsSeries = this.episodeQueueItems.find((item) => item.id === supertonicWorkerItemId)?.seriesId === episode.seriesId;
+        const qwenOwnsSeries = this.episodeQueueItems.find((item) => item.id === qwenWorkerItemId)?.seriesId === seriesId;
+        const supertonicOwnsSeries = this.episodeQueueItems.find((item) => item.id === supertonicWorkerItemId)?.seriesId === seriesId;
         if (qwenOwnsSeries) qwenWorkerGeneration += 1;
         if (supertonicOwnsSeries) supertonicWorkerGeneration += 1;
         while ((qwenOwnsSeries && qwenWorkerRunning) || (supertonicOwnsSeries && supertonicWorkerRunning)) {
           await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
         }
+        const before = new Map(this.episodeQueueItems.map((item) => [item.id, item.analysis]));
+        await edit();
+        await this.refreshEpisodeQueue();
+        for (const item of this.episodeQueueItems.filter((candidate) => candidate.seriesId === seriesId)) {
+          if (JSON.stringify(before.get(item.id)) === JSON.stringify(item.analysis)) continue;
+          preparedEpisodeByKey.delete(episodeRuntimeKey(seriesId, item.episodeId));
+          if (this.activeProfile.seriesId !== seriesId || this.activeEpisodeBySeries[seriesId] !== item.episodeId) continue;
+          this.clearActivePreparedRuntime();
+          if (!item.analysis) this.setSeriesAnalysisDebug(seriesId, null, item.episodeId);
+          const entry = await window.anivox.invoke('episode-queue:get', item.id);
+          if (entry?.item.analysis) await this.activateQueuedEpisode(entry.item, entry.payload);
+        }
+      } catch (error) {
+        this.lastError = error instanceof Error ? error.message : String(error);
+      } finally {
+        episodeQueueWorkerPauseRequested = false;
+        void this.runEpisodeQueue();
+      }
+    },
+
+    async updateEpisodeCharacter(characterId: string, patch: { canonicalName?: string | null; voiceDescription?: string }): Promise<void> {
+      const seriesId = this.activeProfile.seriesId;
+      if (!seriesId) return;
+      const character = (this.animeCharactersBySeries[seriesId] ?? this.episodeCharacters)
+        .find((entry) => entry.characterId === characterId);
+      if (!character) return;
+      await this.withCharacterCorrection(seriesId, async () => {
         const updated: CharacterAnalysis = {
           ...character,
           canonicalName: patch.canonicalName === undefined ? character.canonicalName : patch.canonicalName,
@@ -4397,98 +4431,47 @@ export const useAppStore = defineStore('app', {
             voiceDescription: patch.voiceDescription ?? character.voiceProfile.voiceDescription
           }
         };
-        const registry = await window.anivox.invoke('episode:update-character', episode.seriesId, plainIpcData(updated));
-        this.setSeriesCharacters(episode.seriesId, registry.characters);
-        for (const item of this.episodeQueueItems.filter((candidate) => candidate.seriesId === episode.seriesId)) {
-          await window.anivox.invoke('episode-queue:reset-pipelines', item.id, ['qwen', 'supertonic']);
-          const updatedAnalysis = item.analysis ? {
-            ...item.analysis,
-            characters: item.analysis.characters.map((entry) =>
-              registry.characters.find((candidate) => candidate.characterId === entry.characterId) ?? entry
-            )
-          } : null;
-          const preparationStatus = {
-            ...createIdleEpisodePreparation(this.settings.episodePreparation.openAiModel, 'Charakter geändert; erneute Verarbeitung wartet.'),
-            animeTitle: item.animeName,
-            episodeLabel: item.episodeNumber ?? item.episodeTitle ?? item.episodeId
-          };
-          this.setSeriesPreparation(item.seriesId, preparationStatus, item.id, item.episodeId);
-          await this.updateQueuedEpisode(item.id, {
-            status: 'waiting',
-            ...(updatedAnalysis ? { analysis: updatedAnalysis } : {}),
-            processedSubtitles: 0,
-            progress: 0,
-            error: null,
-            preparationStatus
-          });
-        }
-      } finally {
-        episodeQueueWorkerPauseRequested = false;
-        void this.runEpisodeQueue();
-      }
+        const registry = await window.anivox.invoke('episode:update-character', seriesId, plainIpcData(updated));
+        if (this.activeProfile.seriesId === seriesId) this.characterRegistry = registry;
+        this.setSeriesCharacters(seriesId, registry.characters);
+      });
+    },
+
+    async editCharacterIdentity(edit: CharacterIdentityEdit): Promise<void> {
+      const seriesId = this.activeProfile.seriesId;
+      if (!seriesId) return;
+      await this.withCharacterCorrection(seriesId, async () => {
+        const registry = await window.anivox.invoke('episode:edit-character-identity', seriesId, plainIpcData(edit));
+        if (this.activeProfile.seriesId === seriesId) this.characterRegistry = registry;
+        this.setSeriesCharacters(seriesId, registry.characters);
+      });
+    },
+
+    async splitCurrentCueCharacter(fromId: string, name: string): Promise<void> {
+      const episode = currentPreparedEpisode;
+      const lineId = episodeLineByCue.get(this.browserBridge.currentCueIndex);
+      if (!episode || episode.seriesId !== this.activeProfile.seriesId || !lineId) return;
+      await this.editCharacterIdentity({
+        kind: 'split', fromId, name, episodeId: episode.episodeId, analysisHash: episode.analysisHash, lineId
+      });
+    },
+
+    async reanalyzeCharacterIdentity(id: string): Promise<void> {
+      const item = this.episodeQueueItems.find((entry) => entry.id === id);
+      if (!item) return;
+      await this.withCharacterCorrection(item.seriesId, () => window.anivox.invoke('episode-queue:reanalyze-identity', id));
     },
 
     async updateCurrentCueSpeaker(speakerId: string | null): Promise<void> {
       const episode = currentPreparedEpisode;
-      const cueIndex = this.browserBridge.currentCueIndex;
-      const lineId = episodeLineByCue.get(cueIndex);
+      const lineId = episodeLineByCue.get(this.browserBridge.currentCueIndex);
       if (!episode || !lineId) return;
-      episodeQueueWorkerPauseRequested = true;
-      try {
-        if (episodeQueueWorkerSeriesId === episode.seriesId) {
-          episodePreparationGeneration += 1;
-          while (episodeQueueWorkerRunning) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
-          }
-        }
-        const qwenOwnsEpisode = qwenWorkerItemId === this.episodeQueueItems.find((item) =>
-          item.seriesId === episode.seriesId && item.episodeId === episode.episodeId
-        )?.id;
-        const supertonicOwnsEpisode = supertonicWorkerItemId === this.episodeQueueItems.find((item) =>
-          item.seriesId === episode.seriesId && item.episodeId === episode.episodeId
-        )?.id;
-        if (qwenOwnsEpisode) qwenWorkerGeneration += 1;
-        if (supertonicOwnsEpisode) supertonicWorkerGeneration += 1;
-        while ((qwenOwnsEpisode && qwenWorkerRunning) || (supertonicOwnsEpisode && supertonicWorkerRunning)) {
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 25));
-        }
+      await this.withCharacterCorrection(episode.seriesId, async () => {
         const updated = await window.anivox.invoke(
           'episode:update-line-speaker', episode.seriesId, episode.episodeId, episode.analysisHash, lineId, speakerId
         );
-        if (!updated) {
-          this.lastError = 'Die manuelle Sprecherzuordnung konnte nicht gespeichert werden.';
-          return;
-        }
-        episodeSpeakerByCue.set(cueIndex, speakerId);
-        const renderJobCueIndex = episodeSpeechGroupOwnerByCue.get(cueIndex) ?? cueIndex;
-        preparedAudioByCue.delete(renderJobCueIndex);
-        preparedSupertonicAudioByCue.delete(renderJobCueIndex);
-        const queueItem = this.episodeQueueItems.find((item) =>
-          item.seriesId === episode.seriesId && item.episodeId === episode.episodeId
-        );
-        if (queueItem) {
-          await window.anivox.invoke('episode-queue:reset-pipelines', queueItem.id, ['qwen', 'supertonic']);
-          const debug = this.runtimeForSeries(queueItem.seriesId, queueItem.episodeId).analysisDebug;
-          if (debug) this.setSeriesAnalysisDebug(queueItem.seriesId, { ...debug, analysis: plainIpcData(updated) }, queueItem.episodeId);
-          const preparationStatus = {
-            ...createIdleEpisodePreparation(this.settings.episodePreparation.openAiModel, 'Sprecher geändert; erneute Verarbeitung wartet.'),
-            animeTitle: queueItem.animeName,
-            episodeLabel: queueItem.episodeNumber ?? queueItem.episodeTitle ?? queueItem.episodeId
-          };
-          this.setSeriesPreparation(queueItem.seriesId, preparationStatus, queueItem.id, queueItem.episodeId);
-          await this.updateQueuedEpisode(queueItem.id, {
-            status: 'waiting',
-            analysis: plainIpcData(updated),
-            processedSubtitles: 0,
-            progress: 0,
-            error: null,
-            preparationStatus
-          });
-        }
-      } finally {
-        episodeQueueWorkerPauseRequested = false;
-        void this.runEpisodeQueue();
-      }
+        if (!updated) throw new Error('Die manuelle Sprecherzuordnung konnte nicht gespeichert werden.');
+      });
     },
 
     async deleteProfile(profileId: string): Promise<void> {
@@ -4611,9 +4594,11 @@ export const useAppStore = defineStore('app', {
     },
 
     async testEpisodeCharacterVoice(characterId: string): Promise<void> {
-      const character = this.episodeCharacters.find((entry) => entry.characterId === characterId);
       const seriesId = this.activeProfile.seriesId;
+      const character = (seriesId ? this.animeCharactersBySeries[seriesId] ?? this.episodeCharacters : this.episodeCharacters)
+        .find((entry) => entry.characterId === characterId);
       const profile = this.activeProfile;
+      if (character?.identity?.speaking === 'non-speaking') return;
       if (!character || !sidecarClient?.connected) {
         this.lastError = 'Die Charakterstimme kann erst mit verbundenem Sidecar getestet werden.';
         return;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import type { SpeakerCluster, SpeakerSettings } from '@shared/models/profile';
 import type { VoiceClass } from '@shared/models/voice';
 import type { CharacterAnalysis } from '@shared/models/episodePreparation';
@@ -9,14 +9,47 @@ const store = useAppStore();
 const speakers = computed(() => store.activeProfile.speakers);
 const speakerSettings = computed(() => store.activeProfile.speakerSettings);
 const usesAiCharacters = computed(() => store.settings.episodePreparation.enabled);
-const characters = computed(() => {
-  const referencedIds = new Set(
-    (store.episodeAnalysisDebug?.analysis?.lines ?? [])
-      .map((line) => line.speakerId)
-      .filter((speakerId): speakerId is string => Boolean(speakerId))
-  );
-  return store.episodeCharacters.filter((character) => referencedIds.has(character.characterId));
+const registry = computed(() => store.characterRegistry?.seriesId === store.activeProfile.seriesId
+  ? store.characterRegistry : null);
+const characters = computed(() => registry.value?.characters ?? store.episodeCharacters);
+const currentEpisodeId = computed(() => {
+  const seriesId = store.activeProfile.seriesId;
+  return seriesId ? store.activeEpisodeBySeries[seriesId] : undefined;
 });
+const selectableSpeakers = computed(() => characters.value.filter((character) =>
+  character.identity?.speaking !== 'non-speaking'
+  && (character.identity?.kind !== 'provisional' || !character.identity.episodeId || character.identity.episodeId === currentEpisodeId.value)
+));
+const reviewEpisodes = computed(() => store.episodeQueueItems.filter((item) =>
+  item.seriesId === registry.value?.seriesId && registry.value.legacyReview?.episodeIds.includes(item.episodeId)
+));
+const splitName = ref('');
+
+function characterLabel(id: string): string {
+  return characters.value.find((character) => character.characterId === id)?.canonicalName ?? id;
+}
+
+function formValue(event: Event, field: string): string {
+  return String(new FormData(event.currentTarget as HTMLFormElement).get(field) ?? '').trim();
+}
+
+function mergeCharacters(fromId: string, toId: string): void {
+  if (toId && window.confirm(`${characterLabel(fromId)} mit ${characterLabel(toId)} zusammenführen? Die Stimme von ${characterLabel(toId)} wird für beide verwendet.`)) {
+    void store.editCharacterIdentity({ kind: 'merge', fromId, toId });
+  }
+}
+
+function confirmAlias(characterId: string, event: Event): void {
+  const name = formValue(event, 'alias');
+  if (name) void store.editCharacterIdentity({ kind: 'confirm-alias', characterId, name });
+}
+
+async function splitCurrentSpeaker(): Promise<void> {
+  const id = store.currentPreparedSpeakerId;
+  if (!id || !splitName.value.trim()) return;
+  await store.splitCurrentCueCharacter(id, splitName.value.trim());
+  splitName.value = '';
+}
 
 type SpeakerSettingKey = keyof Pick<
   SpeakerSettings,
@@ -148,40 +181,178 @@ function updateCurrentCueSpeaker(event: Event): void {
       </article>
     </template>
     <template v-else>
-      <p class="muted">Hier erscheinen nur Charaktere, denen in der aktuellen Folge tatsächlich Dialog zugeordnet wurde.</p>
-      <label v-if="store.browserBridge.currentCueIndex >= 0">
-      Sprecher des aktuellen Untertitels
-      <select :value="store.currentPreparedSpeakerId ?? ''" @change="updateCurrentCueSpeaker">
-        <option value="">Unbekannt / Fallback</option>
-        <option v-for="character in characters" :key="character.characterId" :value="character.characterId">
-          {{ character.canonicalName ?? character.characterId }}
-        </option>
-      </select>
-      </label>
-      <div v-if="characters.length === 0" class="empty">Noch keine verwendeten Episodencharaktere analysiert.</div>
-      <article v-for="character in characters" :key="character.characterId" class="speaker-row">
-      <div class="speaker-title">
-        <strong>{{ character.canonicalName ?? character.characterId }}</strong>
-        <span>{{ character.voiceProfile.gender }} · {{ character.voiceProfile.apparentAge }} · {{ character.voiceProfile.pitch }}</span>
-      </div>
-      <label>
-        Charaktername
-        <input :value="character.canonicalName ?? ''" placeholder="Unbekannt" @change="updateCharacterName(character, $event)" />
-      </label>
-      <label>
-        Permanente Stimmenbeschreibung (alle TTS-Engines)
-        <textarea :value="character.voiceProfile.voiceDescription" @change="updateVoiceDescription(character, $event)" />
-      </label>
-      <div class="speaker-title">
-        <small>ID: {{ character.characterId }}</small>
+      <div v-if="reviewEpisodes.length">
+        <p>Frühere Zusammenführungen können diese Folgen betreffen. Prüfe die Zuordnungen oder starte die Charakteranalyse erneut.</p>
         <button
+          v-for="item in reviewEpisodes"
+          :key="item.id"
           type="button"
-          :disabled="!store.sidecarConnected || store.testingCharacterVoiceId !== null"
-          @click="store.testEpisodeCharacterVoice(character.characterId)"
+          :disabled="!item.analysis && item.pipelines.analysis.state !== 'failed'"
+          @click="store.reanalyzeCharacterIdentity(item.id)"
         >
-          {{ store.testingCharacterVoiceId === character.characterId ? 'Stimme wird erzeugt …' : 'Charakterstimme testen' }}
+          Folge {{ item.episodeNumber ?? item.episodeTitle ?? item.episodeId }} erneut analysieren
         </button>
       </div>
+      <ul v-if="registry?.mergeProposals?.length">
+        <li
+          v-for="proposal in registry.mergeProposals"
+          :key="proposal.fromId + ':' + proposal.toId"
+        >
+          {{ characterLabel(proposal.fromId) }} könnte zu {{ characterLabel(proposal.toId) }} gehören ({{ proposal.name }}).
+          <button
+            type="button"
+            @click="mergeCharacters(proposal.fromId, proposal.toId)"
+          >
+            Zusammenführen
+          </button>
+        </li>
+      </ul>
+      <label v-if="store.browserBridge.currentCueIndex >= 0">
+        Sprecher des aktuellen Untertitels
+        <select
+          :value="store.currentPreparedSpeakerId ?? ''"
+          @change="updateCurrentCueSpeaker"
+        >
+          <option value="">Unbekannt / Fallback</option>
+          <option
+            v-for="character in selectableSpeakers"
+            :key="character.characterId"
+            :value="character.characterId"
+          >
+            {{ character.canonicalName ?? character.characterId }}
+          </option>
+        </select>
+      </label>
+      <form
+        v-if="store.currentPreparedSpeakerId"
+        @submit.prevent="splitCurrentSpeaker"
+      >
+        <label>
+          Neue Figur für den aktuellen Untertitel
+          <input
+            v-model="splitName"
+            required
+          >
+        </label>
+        <button type="submit">
+          Figur abspalten
+        </button>
+      </form>
+      <div
+        v-if="characters.length === 0"
+        class="empty"
+      >
+        Noch keine Figuren analysiert.
+      </div>
+      <article
+        v-for="character in characters"
+        :key="character.characterId"
+        class="speaker-row"
+      >
+        <div class="speaker-title">
+          <strong>{{ character.canonicalName ?? character.characterId }}</strong>
+          <span>{{ character.voiceProfile.gender }} · {{ character.voiceProfile.apparentAge }} · {{ character.voiceProfile.pitch }}</span>
+        </div>
+        <label>
+          Charaktername
+          <input
+            :value="character.canonicalName ?? ''"
+            placeholder="Unbekannt"
+            @change="updateCharacterName(character, $event)"
+          >
+        </label>
+        <p v-if="registry?.legacyReview?.characterIds.includes(character.characterId)">
+          Die historische Identität dieser Figur ist mehrdeutig.
+        </p>
+        <p v-if="character.identity?.kind === 'provisional'">
+          Provisorische Figur {{ character.identity.episodeId ? '· Folge ' + character.identity.episodeId : 'aus Altbestand' }}
+        </p>
+        <p v-if="character.identity?.speaking === 'unverified'">
+          Sprechrolle offen
+        </p>
+        <p v-else-if="character.identity?.speaking === 'non-speaking'">
+          Nichtsprechend
+        </p>
+        <details>
+          <summary>Identität bearbeiten</summary>
+          <ul v-if="character.identity?.aliases.length">
+            <li
+              v-for="(alias, index) in character.identity.aliases"
+              :key="index"
+            >
+              {{ alias.name }} · {{ { confirmed: 'bestätigt', proposed: 'vorgeschlagen', rejected: 'verworfen' }[alias.status] }}
+              {{ alias.language ? '· ' + alias.language : '' }}
+              {{ alias.episodeId ? '· Folge ' + alias.episodeId : '' }}
+              <button
+                v-if="!character.identity.aliases.some((entry) => entry.name === alias.name && entry.status === 'rejected')"
+                type="button"
+                @click="store.editCharacterIdentity({ kind: 'reject-alias', characterId: character.characterId, name: alias.name })"
+              >
+                Alias verwerfen
+              </button>
+            </li>
+          </ul>
+          <form @submit.prevent="confirmAlias(character.characterId, $event)">
+            <label>Alias <input
+              name="alias"
+              required
+            ></label>
+            <button type="submit">
+              Alias bestätigen
+            </button>
+          </form>
+          <form
+            v-if="characters.length > 1"
+            @submit.prevent="mergeCharacters(character.characterId, formValue($event, 'target'))"
+          >
+            <label>
+              Zielfigur und Stimme beibehalten
+              <select
+                name="target"
+                required
+              >
+                <option value="">Figur auswählen</option>
+                <option
+                  v-for="target in characters.filter((entry) => entry.characterId !== character.characterId
+                    && entry.identity?.speaking !== 'non-speaking')"
+                  :key="target.characterId"
+                  :value="target.characterId"
+                >
+                  {{ target.canonicalName ?? target.characterId }}
+                </option>
+              </select>
+            </label>
+            <button type="submit">
+              Zusammenführen
+            </button>
+          </form>
+          <button
+            type="button"
+            @click="store.editCharacterIdentity({
+              kind: 'set-speaking', characterId: character.characterId,
+              speaking: character.identity?.speaking === 'non-speaking' ? 'speaking' : 'non-speaking'
+            })"
+          >
+            {{ character.identity?.speaking === 'non-speaking' ? 'Als sprechend markieren' : 'Als nichtsprechend markieren' }}
+          </button>
+        </details>
+        <label>
+          Permanente Stimmenbeschreibung (alle TTS-Engines)
+          <textarea
+            :value="character.voiceProfile.voiceDescription"
+            @change="updateVoiceDescription(character, $event)"
+          />
+        </label>
+        <div class="speaker-title">
+          <small>ID: {{ character.characterId }}</small>
+          <button
+            type="button"
+            :disabled="!store.sidecarConnected || store.testingCharacterVoiceId !== null || character.identity?.speaking === 'non-speaking'"
+            @click="store.testEpisodeCharacterVoice(character.characterId)"
+          >
+            {{ store.testingCharacterVoiceId === character.characterId ? 'Stimme wird erzeugt …' : 'Charakterstimme testen' }}
+          </button>
+        </div>
       </article>
     </template>
   </section>

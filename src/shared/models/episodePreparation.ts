@@ -5,7 +5,7 @@ export const EPISODE_ANALYSIS_SCHEMA_VERSION = 5;
 export const EPISODE_AUDIO_MANIFEST_SCHEMA_VERSION = 3;
 export const CHARACTER_IDENTIFICATION_SCHEMA_VERSION = 2;
 export const DIALOGUE_ANALYSIS_SCHEMA_VERSION = 2;
-export const CHARACTER_REGISTRY_SCHEMA_VERSION = 3;
+export const CHARACTER_REGISTRY_SCHEMA_VERSION = 4;
 export const CHARACTER_IDENTIFICATION_PROMPT_VERSION = '2026-09-09.1-compact-shared-voice';
 export const DIALOGUE_ANALYSIS_PROMPT_VERSION = '2026-09-09.2-contextual-groups';
 export const DIALOGUE_TRANSLATION_PROMPT_VERSION = '2026-09-10.1-contextual-german-translation';
@@ -45,7 +45,44 @@ export interface CharacterAnalysis {
   canonicalName: string | null;
   aliases: string[];
   voiceProfile: CharacterVoiceProfile;
+  identity?: CharacterIdentity;
 }
+
+export interface CharacterAliasEvidence {
+  name: string;
+  kind: 'name' | 'role' | 'localized';
+  source: 'analysis' | 'subtitle' | 'legacy' | 'manual';
+  status: 'proposed' | 'confirmed' | 'rejected';
+  episodeId?: string;
+  language?: string;
+  lineIds?: string[];
+}
+
+export interface CharacterIdentity {
+  kind: 'named' | 'provisional';
+  episodeId?: string;
+  speaking: 'unverified' | 'speaking' | 'non-speaking';
+  aliases: CharacterAliasEvidence[];
+  voiceLocked?: boolean;
+}
+
+export interface CharacterIdentityChange {
+  kind: 'merge' | 'split';
+  fromId: string;
+  toId: string;
+  at: string;
+  episodeId?: string;
+  lineId?: string;
+  /** Preserve the discarded identity and voice so the decision is traceable. */
+  source: CharacterAnalysis;
+}
+
+export type CharacterIdentityEdit =
+  | { kind: 'merge'; fromId: string; toId: string }
+  | { kind: 'split'; fromId: string; name: string; episodeId: string; analysisHash: string; lineId: string }
+  | { kind: 'confirm-alias'; characterId: string; name: string }
+  | { kind: 'reject-alias'; characterId: string; name: string }
+  | { kind: 'set-speaking'; characterId: string; speaking: 'speaking' | 'non-speaking' };
 
 export interface LinePerformance {
   emotion: LineEmotion;
@@ -88,6 +125,8 @@ export interface EpisodeSpeakerAnalysis {
   episodeInfo: EpisodeInfoAnalysis;
   characters: CharacterAnalysis[];
   lines: LineAnalysis[];
+  identityInputHash?: string;
+  identityAudioRevision?: string;
 }
 
 export interface EpisodeInfoAnalysis {
@@ -151,6 +190,9 @@ export interface CharacterRegistry {
   seriesName: string;
   characters: CharacterAnalysis[];
   updatedAt: string;
+  identityChanges?: CharacterIdentityChange[];
+  mergeProposals?: Array<{ fromId: string; toId: string; name: string }>;
+  legacyReview?: { characterIds: string[]; episodeIds: string[] };
 }
 
 export interface EpisodeContext {
@@ -165,6 +207,7 @@ export interface EpisodeContext {
 export interface AnalyzeEpisodeRequest {
   context: EpisodeContext;
   lines: EpisodeDialogueLine[];
+  previousIdentityAnalysisHash?: string;
   /** Missing on legacy requests, which were guaranteed to use German ASS. */
   subtitleLanguage?: string | undefined;
   /** Compact evidence derived locally from downloaded parallel ASS tracks. */

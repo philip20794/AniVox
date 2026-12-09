@@ -39,6 +39,7 @@ async function bootstrap(): Promise<void> {
   const episodeAnalysisService = new EpisodeAnalysisService(app.getPath('userData'));
   const episodeQueueService = new EpisodeQueueService(app.getPath('userData'));
   await episodeQueueService.initialize();
+  await episodeQueueService.syncCharacterAnalyses(episodeAnalysisService.getStoredAnalysis.bind(episodeAnalysisService), null, async () => {});
   browserBridgeServer = new BrowserBridgeServer(
     () => windowManager?.getMainWindow(),
     undefined,
