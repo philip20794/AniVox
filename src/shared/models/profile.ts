@@ -150,6 +150,7 @@ export interface AppSettings {
   audioDucking: AudioDuckingSettings;
   episodePreparation: {
     enabled: boolean;
+    aiProvider: 'openai' | 'ki-api';
     openAiModel: string;
     openAiReasoning: OpenAiReasoningEffort;
     dailyTokenLimit: number;
@@ -273,6 +274,7 @@ export function createDefaultSettings(): AppSettings {
     audioDucking: { ...defaultAudioDuckingSettings },
     episodePreparation: {
       enabled: false,
+      aiProvider: 'openai',
       openAiModel: 'gpt-5.6-luna',
       openAiReasoning: 'medium',
       dailyTokenLimit: 2_500_000,

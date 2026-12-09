@@ -2514,6 +2514,7 @@ export const useAppStore = defineStore('app', {
         subtitleLanguage: playback.subtitleLanguage,
         ...(subtitleEvidence ? { subtitleEvidence } : {}),
         model,
+        provider: this.settings.episodePreparation.aiProvider,
         reasoning: this.settings.episodePreparation.openAiReasoning,
         aiEnabled: this.settings.episodePreparation.enabled,
         allowLowQuota,

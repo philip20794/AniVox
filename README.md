@@ -162,3 +162,7 @@ Python Sidecar
 ## Datenschutz
 
 AniVox nutzt keine Telemetrie, Analytics oder externen Fehlerreporter. Nur lokal geparste Untertitelzeilen, Episodenmetadaten und die Serien-Character-Registry werden für die zwei gecachten Analysephasen an OpenAI gesendet; die rohe ASS-Datei, Audio, ASS-Header, Fonts und Attachments bleiben lokal. Der API-Schlüssel bleibt im Main-Prozess. Systemaudio wird nicht dauerhaft gespeichert; nur vorgerenderte TTS-WAV-Dateien werden lokal gecacht.
+
+### Eigene KI-API
+
+In der lokalen `.env` im Arbeitsverzeichnis von AniVox `KI_API_KEY` und `KI_API_BASE_URL` setzen und die Anwendung neu starten. Die Datei ist von Git ausgeschlossen. Unter „Episodenvorbereitung → KI-Analyse“ kann anschließend „Eigene KI-API“ gewählt werden. Der Endpunkt muss das OpenAI Responses API einschließlich JSON-Schema-Ausgabe unterstützen; verwendet wird `ki-api-chat`. `OPENAI_API_KEY` bleibt für OpenAI unverändert.

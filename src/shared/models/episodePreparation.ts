@@ -169,6 +169,7 @@ export interface AnalyzeEpisodeRequest {
   subtitleLanguage?: string | undefined;
   /** Compact evidence derived locally from downloaded parallel ASS tracks. */
   subtitleEvidence?: EpisodeSubtitleEvidence | undefined;
+  provider?: 'openai' | 'ki-api';
   model: string;
   reasoning: OpenAiReasoningEffort;
   aiEnabled: boolean;

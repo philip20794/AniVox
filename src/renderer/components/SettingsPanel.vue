@@ -69,6 +69,12 @@ async function install(): Promise<void> {
     <div class="settings-grid">
       <div class="settings-card">
         <h3>KI-Analyse</h3>
+        <label>KI-Anbieter
+          <select :value="store.settings.episodePreparation.aiProvider" @change="store.updateEpisodePreparationSettings({ aiProvider: ($event.target as HTMLSelectElement).value as 'openai' | 'ki-api' })">
+            <option value="openai">OpenAI Luna</option>
+            <option value="ki-api">Eigene KI-API</option>
+          </select>
+        </label>
         <label>OpenAI-Modell
           <input :value="store.settings.episodePreparation.openAiModel" @change="saveOpenAiModel" />
         </label>

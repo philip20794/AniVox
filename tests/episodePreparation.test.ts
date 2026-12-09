@@ -155,6 +155,7 @@ describe('episode preparation input', () => {
   it('invalidates hashes for relevant model and subtitle changes', () => {
     const base = request();
     expect(createEpisodeAnalysisHash(base)).toBe(createEpisodeAnalysisHash(structuredClone(base)));
+    expect(createEpisodeAnalysisHash({ ...base, provider: 'ki-api' })).not.toBe(createEpisodeAnalysisHash(base));
     expect(createEpisodeAnalysisHash({ ...base, model: 'different-model' })).not.toBe(createEpisodeAnalysisHash(base));
     expect(createEpisodeAnalysisHash({ ...base, reasoning: 'high' })).not.toBe(createEpisodeAnalysisHash(base));
     expect(createEpisodeAnalysisHash({
@@ -190,6 +191,22 @@ describe('episode preparation input', () => {
 });
 
 describe('two-phase OpenAI episode analysis', () => {
+  it('uses the custom provider without consuming the OpenAI quota', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-custom-api-'));
+    temporaryPaths.push(root);
+    const input = { ...request(), provider: 'ki-api' as const, tokenPolicy: { dailyLimit: 0, safetyReserve: 100 } };
+    const custom = twoPhaseApi(input);
+    const openai = twoPhaseApi(input);
+    const service = new EpisodeAnalysisService(root, { create: openai }, undefined, { create: custom });
+    const result = await service.analyze(input);
+    expect(result.analysis).not.toBeNull();
+    expect(result.requiresQuotaConfirmation).toBe(false);
+    expect(result.tokenUsage.totalTokens).toBe(0);
+    expect(openai).not.toHaveBeenCalled();
+    expect(custom).toHaveBeenCalledTimes(2);
+    expect(custom.mock.calls[0]![0].model).toBe('ki-api-chat');
+  });
+
   it('reconstructs authoritative episode metadata without asking the AI to repeat it', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'anivox-authoritative-metadata-'));
     temporaryPaths.push(root);

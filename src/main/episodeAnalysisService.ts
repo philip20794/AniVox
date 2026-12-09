@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import type {
   AnalyzeEpisodeRequest,
   AnalyzeEpisodeResult,
@@ -353,13 +354,24 @@ export const DIALOGUE_TRANSLATION_JSON_SCHEMA = createDialogueJsonSchema(true);
 export class EpisodeAnalysisService {
   private readonly dataRoot: string;
   private readonly api: ResponsesApi | null;
+  private readonly customApi: ResponsesApi | null;
   private readonly tokenUsageStore: OpenAiTokenUsageStore;
   private readonly inFlight = new Map<string, Promise<AnalyzeEpisodeResult>>();
   private readonly activeAnalyses = new Map<string, ActiveAnalysis>();
   private manifestOperation: Promise<unknown> = Promise.resolve();
 
-  constructor(userDataPath: string, api?: ResponsesApi | null, tokenUsageStore?: OpenAiTokenUsageStore) {
+  constructor(userDataPath: string, api?: ResponsesApi | null, tokenUsageStore?: OpenAiTokenUsageStore, customApi?: ResponsesApi | null) {
     this.dataRoot = path.join(userDataPath, 'data');
+    // Only the two custom-provider values are loaded; existing OpenAI configuration is untouched.
+    let env = '';
+    try { env = readFileSync(path.join(process.cwd(), '.env'), 'utf8'); } catch { /* Optional local configuration. */ }
+    const localValue = (name: string): string => {
+      const line = env.split(/\r?\n/).find((entry) => entry.trim().startsWith(name + '='));
+      return (line?.trim().slice(name.length + 1).trim().replace(/^(["'])(.*)\1$/, '$2') || process.env[name] || '').trim();
+    };
+    const customKey = localValue('KI_API_KEY');
+    const customUrl = localValue('KI_API_BASE_URL');
+    this.customApi = customApi !== undefined ? customApi : customKey && customUrl ? (new OpenAI({ apiKey: customKey, baseURL: customUrl, maxRetries: 0 }).responses as unknown as ResponsesApi) : null;
     this.tokenUsageStore = tokenUsageStore ?? new OpenAiTokenUsageStore(userDataPath);
     if (api !== undefined) {
       this.api = api;
@@ -375,6 +387,7 @@ export class EpisodeAnalysisService {
     request: AnalyzeEpisodeRequest,
     onProgress?: (progress: EpisodeAnalysisProgress) => void
   ): Promise<AnalyzeEpisodeResult> {
+    request = request.provider === 'ki-api' ? { ...request, model: 'ki-api-chat' } : request;
     const requestHash = createEpisodeAnalysisHash(request);
     const inFlightKey = requestHash + ':' + request.allowLowQuota + ':' + request.aiEnabled;
     const running = this.inFlight.get(inFlightKey);
@@ -479,7 +492,8 @@ export class EpisodeAnalysisService {
     });
 
     if (!request.aiEnabled) return incomplete(null);
-    if (!this.api) {
+    if (!(request.provider === 'ki-api' ? this.customApi : this.api)) {
+      if (request.provider === 'ki-api') return incomplete('KI_API_KEY oder KI_API_BASE_URL fehlt in der lokalen .env-Datei.');
       return incomplete('OPENAI_API_KEY fehlt. Die zweistufige Episodenanalyse ist nicht verfügbar; lokale TTS-Fallbacks bleiben aktiv.');
     }
 
@@ -492,7 +506,7 @@ export class EpisodeAnalysisService {
         const quotaError = await this.quotaError(request);
         if (quotaError) return incomplete(quotaError.message, quotaError.requiresConfirmation);
         const requestStartedAt = Date.now();
-        reportProgress('character-identification', 'request-sent', `Figuren- und Stimmenanalyse wurde an die KI gesendet (Timeout nach ${ANALYSIS_REQUEST_TIMEOUT_LABEL}).`);
+        reportProgress('character-identification', 'request-sent', `Figuren- und Stimmenanalyse wurde an die KI gesendet (Timeout nach ${request.provider === 'ki-api' ? '15 Minuten' : ANALYSIS_REQUEST_TIMEOUT_LABEL}).`);
         characterPhase = await this.runCharacterIdentification(request, registry, initialCharacterHash, signal);
         const durationMs = Date.now() - requestStartedAt;
         reportProgress('character-identification', 'completed', `Figuren- und Stimmenanalyse nach ${formatDurationMs(durationMs)} empfangen.`, durationMs);
@@ -535,8 +549,8 @@ export class EpisodeAnalysisService {
           'speaker-assignment',
           'request-sent',
           translationRequired
-            ? `Sprecherzuordnung und Übersetzung wurden an die KI gesendet (Timeout nach ${ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
-            : `Sprecherzuordnung wurde an die KI gesendet (Timeout nach ${ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
+            ? `Sprecherzuordnung und Übersetzung wurden an die KI gesendet (Timeout nach ${request.provider === 'ki-api' ? '15 Minuten' : ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
+            : `Sprecherzuordnung wurde an die KI gesendet (Timeout nach ${request.provider === 'ki-api' ? '15 Minuten' : ANALYSIS_REQUEST_TIMEOUT_LABEL}).`
         );
         dialoguePhase = await this.runDialogueAnalysis(request, identification, registry, dialogueHash, signal);
         const durationMs = Date.now() - requestStartedAt;
@@ -581,7 +595,7 @@ export class EpisodeAnalysisService {
         safeId(request.context.episodeId) + '-' + analysisHash + '.json'
       );
       await atomicWriteJson(analysisPath, stableAnalysis);
-      if (phaseUsage.total) {
+      if (phaseUsage.total && request.provider !== 'ki-api') {
         tokenUsage = await this.tokenUsageStore.getSnapshot(request.tokenPolicy, phaseUsage.total.totalTokens);
       }
       return {
@@ -621,6 +635,7 @@ export class EpisodeAnalysisService {
   private async quotaError(
     request: AnalyzeEpisodeRequest
   ): Promise<{ message: string; requiresConfirmation: boolean } | null> {
+    if (request.provider === 'ki-api') return null;
     const current = await this.tokenUsageStore.getSnapshot(request.tokenPolicy);
     if (request.allowLowQuota || current.remainingTokens >= current.safetyReserve) return null;
     return {
@@ -635,7 +650,7 @@ export class EpisodeAnalysisService {
     inputHash: string,
     signal: AbortSignal
   ): Promise<PhaseState<EpisodeIdentification>> {
-    const response = await this.api!.create({
+    const response = await (request.provider === 'ki-api' ? this.customApi! : this.api!).create({
       model: request.model,
       reasoning: { effort: request.reasoning },
       max_output_tokens: 50_000,
@@ -658,10 +673,10 @@ export class EpisodeAnalysisService {
           schema: CHARACTER_IDENTIFICATION_JSON_SCHEMA
         }
       }
-    }, { timeout: ANALYSIS_REQUEST_TIMEOUT_MS, signal });
+    }, { timeout: request.provider === 'ki-api' ? 15 * 60 * 1000 : ANALYSIS_REQUEST_TIMEOUT_MS, signal });
     const usage = responseUsage(response);
     if (usage) {
-      await this.tokenUsageStore.record(usage, request.tokenPolicy);
+      if (request.provider !== 'ki-api') await this.tokenUsageStore.record(usage, request.tokenPolicy);
       logPhaseUsage('characters', request.model, usage);
     }
     let output: EpisodeIdentification;
@@ -690,7 +705,7 @@ export class EpisodeAnalysisService {
   ): Promise<PhaseState<EpisodeDialogueAnalysis>> {
     const translationRequired = requiresGermanSubtitleTranslation(request.subtitleLanguage);
     const allowedSpeakerIds = registry.characters.map((character) => character.characterId);
-    const response = await this.api!.create({
+    const response = await (request.provider === 'ki-api' ? this.customApi! : this.api!).create({
       model: request.model,
       reasoning: { effort: request.reasoning },
       max_output_tokens: 50_000,
@@ -717,10 +732,10 @@ export class EpisodeAnalysisService {
           schema: createDialogueJsonSchema(translationRequired, allowedSpeakerIds)
         }
       }
-    }, { timeout: ANALYSIS_REQUEST_TIMEOUT_MS, signal });
+    }, { timeout: request.provider === 'ki-api' ? 15 * 60 * 1000 : ANALYSIS_REQUEST_TIMEOUT_MS, signal });
     const usage = responseUsage(response);
     if (usage) {
-      await this.tokenUsageStore.record(usage, request.tokenPolicy);
+      if (request.provider !== 'ki-api') await this.tokenUsageStore.record(usage, request.tokenPolicy);
       logPhaseUsage('speakers', request.model, usage);
     }
     let validated: ReturnType<typeof validateDialogueAnalysis>;
@@ -1249,6 +1264,7 @@ export function createEpisodeAnalysisHash(request: AnalyzeEpisodeRequest): strin
     schemaVersion: EPISODE_ANALYSIS_SCHEMA_VERSION,
     characterPromptVersion: characterPromptVersion(request),
     dialoguePromptVersion: dialoguePromptVersion(request, translationRequired),
+    ...(request.provider === 'ki-api' ? { provider: 'ki-api' } : {}),
     model: request.model,
     reasoning: request.reasoning,
     seriesId: request.context.seriesId,
@@ -1271,6 +1287,7 @@ export function createCharacterIdentificationHash(
   return hashJson({
     schemaVersion: CHARACTER_IDENTIFICATION_SCHEMA_VERSION,
     promptVersion: characterPromptVersion(request),
+    ...(request.provider === 'ki-api' ? { provider: 'ki-api' } : {}),
     model: request.model,
     reasoning: request.reasoning,
     episode: request.context,
@@ -1290,6 +1307,7 @@ export function createDialogueAnalysisHash(
   return hashJson({
     schemaVersion: DIALOGUE_ANALYSIS_SCHEMA_VERSION,
     promptVersion: dialoguePromptVersion(request, translationRequired),
+    ...(request.provider === 'ki-api' ? { provider: 'ki-api' } : {}),
     model: request.model,
     reasoning: request.reasoning,
     ...(translationRequired ? { sourceSubtitleLanguage, targetSubtitleLanguage: 'de-DE' } : {}),
