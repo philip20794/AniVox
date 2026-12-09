@@ -1,0 +1,145 @@
+# AniVox – Implementierungsplan und Fortschritt
+
+Stand: 2026-12-09 · Konzept: [Episodenanalyse ohne Originalton](EPISODE_ANALYSIS_V2.md)  
+Ausgangscommit: a1da2dac21ddfd1be538574c9aa40452b7be955c
+
+## Fortschritt (verbindlicher Tracker)
+
+**Implementierung: 0 von 6 Paketen abgeschlossen (0 %).** Konzept und Plan sind erstellt; die Softwareänderungen sind noch nicht begonnen. Prozentwert = abgeschlossene Pakete / 6, kein Aufwandsschätzer.
+
+| Paket | Umfang | Status | Abhängigkeit | Abschlussbeleg |
+| --- | --- | --- | --- | --- |
+| AP1 | Sichere Charakteridentität und Migration | Offen | – | – |
+| AP2 | Mehrsprachige Evidenz und Sprecheranalyse | Offen | AP1 | – |
+| AP3 | Externe Charakterrecherche und Gedächtnis | Offen | AP1 | – |
+| AP4 | Mehrstufige KI-Kontrolle und Mehrfachsprecher | Offen | AP2, AP3-Schnittstelle | – |
+| AP5 | Stimmprofile, Performance und TTS-Integration | Offen | AP3, AP4 | – |
+| AP6 | End-to-End-Preload, Qualität und Rollout | Offen | AP1–AP5 | – |
+
+Statuswerte: Offen / In Arbeit / Blockiert / In Abnahme / Abgeschlossen. AP3 kann nach AP1 parallel zu AP2 umgesetzt werden. AP4 muss bei deaktivierter Recherche funktionieren.
+
+## Arbeitsweise für Codex und weitere Implementierungssitzungen
+
+1. Vor jedem Paket AGENTS.md, git status, aktuellen diff, Tracker und relevante Dateien lesen. Vorhandene lokale Arbeit schützen.
+2. Paket auf In Arbeit setzen; konkrete Unteraufgaben des Pakets abarbeiten. Fokus auf einen durchgängigen, testbaren Stand statt lose Stubs.
+3. Checkbox erst abhaken, wenn die Änderung umgesetzt und überprüft ist. Teilfortschritt mit Datum, Tests, offenen Risiken und Commit/PR im Log dokumentieren. Unklare technische Entscheidungen ausdrücklich festhalten.
+4. Bei Blockade Status und Grund notieren; kein falsches Abhaken. Nach Unterbrechung zuerst den letzten Stand prüfen, dann fortsetzen.
+5. Paket erst als Abgeschlossen markieren, wenn alle Abnahmekriterien und relevanten Tests erfüllt sind. Dann Tabellenstatus und Gesamtfortschritt aktualisieren; Link/Commit und Testergebnis als Beleg hinterlegen.
+6. Diese Datei ist die maßgebliche Fortschrittsübersicht. Änderungen an Architekturentscheidungen zusätzlich im Konzept dokumentieren. Keine Implementierung als fertig melden, nur weil ein Prompt oder Schema existiert.
+
+## AP1 – Sichere Charakteridentität und Migration
+
+**Ziel:** Registry-Verschmutzung an der Quelle verhindern, alte Daten kontrolliert reparieren und IDs stabil halten.
+
+- [ ] Baseline der derzeitigen Merge-Logik und Fixtures für problematische Namen erfassen.
+- [ ] Wortbestandteil-Merges in characterIdentityKeys/normalizeRegistry ersetzen; sichere vollständige Namensvarianten, generische Rollen, nummerierte Nebenfiguren und sprachliche Aliasse unterscheiden.
+- [ ] Evidenzbasierte Alias-/Identitätsdaten, provisorische Figuren und nichtsprechende Entitäten modellieren; bestätigte und vorgeschlagene Merges trennen.
+- [ ] Versionsmigration mit Sicherung, nachvollziehbarem Remapping und manuellen Merge-/Split-/Korrekturmöglichkeiten implementieren. Unauflösbare historische Vermischungen zur erneuten Analyse markieren.
+- [ ] Registry-, Analyse- und Audio-Cache-Beziehungen bei Korrekturen berücksichtigen; manuelle Stimmen und unbetroffene Assets erhalten.
+- [ ] Tests, Dokumentation und Abnahme durchführen.
+
+**Einstieg:** src/main/episodeAnalysisService.ts (normalizeRegistry, mergeRegistry, mergeCharacter, characterIdentityKeys), src/shared/models/episodePreparation.ts, tests/episodePreparation.test.ts, Persistenz-/Registry-UI.
+
+**Abnahme:** Warrior 1/2, Black Left/Right und Father/Son bleiben getrennt; bestätigte Ruche/Luce- oder Elymas/Lord-Elymas-Varianten bleiben stabil; generische Aliasse lösen keinen globalen Merge aus. Migration ist wiederholbar, verlustarme Sicherung und Wiederherstellung sind getestet. Keine stillen Voice-Änderungen.
+
+## AP2 – Mehrsprachige Evidenz und Sprecheranalyse
+
+**Ziel:** Robustere Zuordnung ohne Originalton und kompaktere KI-Prompts.
+
+- [ ] ASS-Namen/Style/Suffixe, Produktionslabels, kombinierte Namen und Roh-Evidenz sauber unterscheiden.
+- [ ] Alignment mit relativer Zeitüberdeckung und Grenzfallbehandlung implementieren; Fragmente und überlappende Ereignisse getrennt erhalten.
+- [ ] Bei widersprüchlichen Namen mehrsprachigen Textkontext beifügen, auch wenn bereits Name-Hints existieren.
+- [ ] Pro Zeile kompakte Kandidaten, Konflikte, Evidenzreferenzen und nachvollziehbare Rankingmerkmale erzeugen; korrelierte Tracks nicht als unabhängige Beweise behandeln.
+- [ ] Sprecherprompt mit stabilem Szenen-/Episodenkontext und Sprachgruppenlogik anpassen, Schema/Cache-Versionen aktualisieren.
+- [ ] Regressionen, Tokenvolumen und Timeout-Verhalten gegen Baseline prüfen.
+
+**Einstieg:** src/shared/subtitles/analysisEvidence.ts, assParser.ts, styleFilter.ts, episodePreparation.ts, episodeAnalysisService.ts, tests/subtitleAnalysisEvidence.test.ts.
+
+**Abnahme:** Grenzüberlappungen führen nicht zu falschem Sprecherwechsel; TYPE/CARTEL/Sign bleiben stumm; gesprochene Systemmeldungen bleiben erhalten. Konfliktfall wie Folge 7/187–189 wird anhand vollständiger Evidenz als Elymas aufgelöst oder bei fehlenden Belegen ausdrücklich als unsicher markiert. Alle Original-IDs bleiben erhalten; Gruppenkonsistenz automatisiert geprüft.
+
+## AP3 – Öffentliche Charakterrecherche und dauerhaftes Gedächtnis
+
+**Ziel:** Tatsächlich auftretende Charaktere mit verifizierbaren Informationen anreichern, offline funktionsfähig bleiben.
+
+- [ ] Provider-Felder, Nutzungsbedingungen und zulässiges Caching von AniList/Jikan/offiziellen Quellen prüfen; Providerentscheidung dokumentieren.
+- [ ] Optionalen Recherche-Service mit eindeutigem Serien-/Staffel-Matching und externen Figuren-IDs implementieren; keine neuen Pflichtanbieter für KI-Inferenz.
+- [ ] Quellen-/Provenienzschema, Cache-Policy, Timeout/Rate-Limit/Backoff, Abbruch, Schalter und Offline-Fallback implementieren.
+- [ ] Charaktergedächtnis für bisherige Episoden (Rolle, Beziehungen, Fähigkeiten, Anreden, Sprachmuster) mit Evidenzstatus, Konflikten, manuellen Korrekturen und Spoilergrenzen erweitern.
+- [ ] Relevante Fakten kompakt in Charakter- und Sprecheranalyse einspeisen; externe Texte nur als Daten behandeln. Keine ungeprüften Namen automatisch mergen.
+- [ ] UI/Diagnostik für Herkunft und Recherchefehler sowie Tests mit gemockten Provider-Antworten ergänzen.
+
+**Einstieg:** neue fokussierte Main-Process-Module für Metadaten und Memory; episodeAnalysisService.ts, episodePreparation.ts, settingsStore.ts, IPC und Registry-UI nach Prüfung.
+
+**Abnahme:** Titel-/Staffelmehrdeutigkeit bleibt ungelöst statt falsches Matching; 429, Timeout, leere Antwort, deaktivierte Recherche und Offlinebetrieb blockieren Preload nicht. Fakten sind nachvollziehbar und episode-spezifisch; kein Upload von Untertiteln oder Profilen an Rechercheanbieter. Aktuelle Providerregeln sind dokumentiert. Externe Synchronsprecherangaben führen nicht zu erfundenen akustischen Messwerten.
+
+## AP4 – Mehrstufige KI-Kontrolle und Mehrfachsprecher
+
+**Ziel:** Unsichere Zuordnungen gezielt nachprüfen und gleichzeitig gesprochene Zeilen korrekt modellieren.
+
+- [ ] Diagnosefelder für Sicherheit und Evidenz/Reason-Codes sowie deterministische Konfliktregeln ergänzen; Modellwerte als unkalibriert kennzeichnen.
+- [ ] Unabhängigen Review-Pass mit Alternativkandidaten, begrenztem Kontext und maximalen Nachprüfungen implementieren; bei Uneindeutigkeit null zulassen.
+- [ ] Pipeline-Phasen, Caches, Quota, Abbruch, Zeitouts und Wiederaufnahme so erweitern, dass ein fehlgeschlagener Review nicht alle gültigen Teilergebnisse verwirft.
+- [ ] speakerIds und Sprechmodus implementieren, Legacy-speakerId kompatibel migrieren; Sprachgruppen/Validierung und sämtliche Consumer prüfen.
+- [ ] Gleichzeitige/sequenzielle Sprecher bis zur Audio-Ausgabe korrekt durchreichen: gemeinsames Audio zeitlich abstimmen und mischen, nur bei belegten Textgrenzen aufteilen; eindeutigen Fallback für unbekannte Sprecher bereitstellen.
+- [ ] Bewertungs-/Konfliktansicht und Regressionstests integrieren.
+
+**Einstieg:** episodeAnalysisService.ts, episodePreparation.ts, episodeQueueService.ts, appStore.ts, preparedAudioIndex.ts, IPC-/Manifest-Modelle und Playback-/TTS-Integrationsstellen.
+
+**Abnahme:** Elymas+Luce bleibt als zwei Figuren in einer Originalzeile erhalten, beide Stimmen werden im passenden Modus hörbar; keine zusätzlichen erfundenen IDs. Konflikte gelangen begrenzt in Review, nicht jede Zeile wird erneut angefragt. Alte Analysen laden fehlerfrei. Jede lineId genau einmal, keine Gruppe mit inkompatiblen Sprechern. Unsichere Ergebnisse werden nicht als sichere Fakten gespeichert.
+
+## AP5 – Voice Design, Performance und TTS
+
+**Ziel:** Passende, unterscheidbare und dauerhaft stabile deutsche Stimmen mit situationsgerechter Darstellung.
+
+- [ ] Qualitative Voice-Design-Felder (Gewicht, Resonanz, Stimmklang, Textur, Helligkeit, Artikulation, Behauchtheit, Dynamik, Grundtempo) und unknown-Werte ergänzen.
+- [ ] VoiceDescription aus Charakterwissen und Designziel ableiten; permanente Stimme und temporäre Emotion trennen. Keine als gemessen ausgegebenen Werte.
+- [ ] Profilversionen, Verbesserungsvorschläge, Voice-Lock/Freigabe, manuelle Overrides und gezielte Cache-Invalidierung implementieren.
+- [ ] Separaten Sprechtext plus Betonung, Dehnung, Stottern, Pausen, inneren Monolog, Flashback/Narration und optionale vokale Ereignisse modellieren. Originaltext bleibt unverändert.
+- [ ] Qwen- und Supertonic-Fähigkeiten tatsächlich testen; engine-spezifische Umsetzung mit verständlichem Fallback statt erfundener Tags. Tempo-/Lautstärkeanweisungen dürfen Voice-Identität nicht ändern.
+- [ ] Stimmenvergleich, manuelle Hörprobe und Regressionstests für die gesamte Preload-Kette.
+
+**Einstieg:** episodePreparation.ts, episodeAnalysisService.ts, src/shared/tts/, ttsTextNormalizer.ts, appStore.ts, sidecar/app/tts/qwen_service.py, supertonic_service.py, entsprechende TS-/Python-Tests.
+
+**Abnahme:** Bereits verwendete Stimme bleibt über Episoden stabil, auch bei Angst, Flüstern und Schreien. Freigegebene Änderung rendert nur abhängige Assets neu. Dehnungen/Stottern werden nicht buchstabiert oder als Tags gesprochen; beide Engines bleiben nutzbar. Hörproben und nicht unterstützte Merkmale dokumentieren.
+
+## AP6 – End-to-End-Preload, Qualitätsmessung und Rollout
+
+**Ziel:** Autonome, wiederaufnehmbare Pipeline im realen Windows-/Crunchyroll-Untertitelworkflow.
+
+- [ ] Alle Phasen in vorhandener Queue verdrahten; Serienrecherche, Identität, Sprecher, Review, Performance, Voice Design, Validierung und Audio-Rendering mit Status anzeigen.
+- [ ] Hash-/Schema-/Prompt-Versionierung, Migrations- und Cache-Invalidierungstests über alle Phasen abschließen. Registry- und Asset-Updates atomar/unter Serien-Synchronisierung durchführen.
+- [ ] Diagnose für Konflikte, unbekannte Sprecher, Tokenverbrauch, Retries/Timeouts, Cache-Hits, Fortschritt pro Engine und früheste Fehlerstelle fertigstellen.
+- [ ] Kleine geprüfte Gold-Fixtures für benannte und unbenannte Sprecher, gemischte Tracks, Fragmente, Rollenbezeichnungen, Mehrfachsprecher und Performance aufbauen. Keine kompletten geschützten Untertitel committen.
+- [ ] Baseline/Neu-Messung: Präzision + Abdeckung, falsche Merges/Splits, Sprachgruppen, Vollständigkeit, Voice-Stabilität, Tokenverbrauch, Timeouts und Cache-/Preload-Erfolg vergleichen; Ziele anhand gemessener Baseline festlegen und dokumentieren.
+- [ ] Realen Preload mehrerer Episoden ohne Wiedergabe/Originalton, Abbruch und Wiederanlauf, Offline-Fallback und Wiedergabe vorbereiteter Audios testen. Rückkehr zur vorherigen Analyseversion ermöglichen.
+- [ ] Release-/Migrationshinweise, Nutzeroptionen, verbleibende Grenzen und finale Abnahme dokumentieren.
+
+**Einstieg:** episodeQueueService.ts, episodeAnalysisService.ts, appStore.ts, Queue-/Analyse-UI, Tests und README/AGENTS bei ausdrücklicher Richtlinienentscheidung.
+
+**Abnahme:** Eine Folge lässt sich ohne laufenden Player vollständig analysieren und vertonen. Abgebrochene Arbeit setzt bei gültigem Zwischenstand fort. Qwen-/Supertonic-Pfade und bisherige OCR-/Fallback-Workflows bleiben funktionsfähig. Gold-Fixtures und reale Hörproben liefern dokumentierte Ergebnisse; keine ungeprüften Erfolgsquoten.
+
+## Validierung
+
+Je nach Paket zunächst fokussierte Vitest-/Pytest-Tests, dann:
+
+```powershell
+npm run typecheck
+npm run test:node
+npm run lint
+git diff --check
+```
+
+Bei Sidecar-Änderungen zusätzlich npm run test:python. Bei Integration npm run build:main und npm run build:renderer. Vollständigen Windows-Build nur an einem kohärenten Meilenstein nach AGENTS.md. Tests, die nicht ausführbar sind, ausdrücklich mit Grund notieren; nicht als bestanden zählen.
+
+## Fortschrittslog
+
+| Datum | Paket | Änderung / Ergebnis | Beleg / Nächster Schritt |
+| --- | --- | --- | --- |
+| 2026-12-09 | Planung | Ausgangscode gezielt gelesen, Zielkonzept und sechs Arbeitspakete definiert. Keine Laufzeittests und keine Softwareänderungen. | AP1 beginnen: Baseline und Merge-Regressionen. |
+
+## Offene Entscheidungen vor Umsetzung
+
+- Recherche-Provider und zulässige Persistenz nach aktueller Dokumentation auswählen; keine feste Anbieterabdeckung voraussetzen.
+- AGENTS.md und vorhandene konfigurierbare Analyse-API widersprechen sich bezüglich externer Inferenz. Keine neue Cloud-Pflicht oder Provideränderung ohne ausdrückliche Richtlinienklärung.
+- Review-Schwellenwerte, Tokenbudgets und konkrete Genauigkeitsziele anhand einer überprüften Baseline bestimmen.
+- Multi-Speaker-Mischung, Wortmarker und Performance-Unterstützung je TTS-Engine praktisch überprüfen.
